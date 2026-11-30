@@ -217,24 +217,49 @@ class _FileScan:
             self.session_id = _str(line.get("sessionId"))
         if self.is_subagent and self.agent_id is None:
             self.agent_id = _str(line.get("agentId")) or self.path.stem.removeprefix("agent-")
-        cache = usage.get("cache_creation") if isinstance(usage.get("cache_creation"), dict) else {}
         # Repeated lines for one message ID carry identical usage (#4), so the last line wins.
         self.responses[message_id] = {
             "message_id": message_id,
             "timestamp": _parse_ts(line.get("timestamp")),
             "model": _str(message.get("model")),
-            "input_tokens": _int(usage.get("input_tokens")),
-            "output_tokens": _int(usage.get("output_tokens")),
-            "cache_read_tokens": _int(usage.get("cache_read_input_tokens")),
-            "cache_creation_tokens": _int(usage.get("cache_creation_input_tokens")),
-            "cache_creation_5m_tokens": _int(cache.get("ephemeral_5m_input_tokens")),
-            "cache_creation_1h_tokens": _int(cache.get("ephemeral_1h_input_tokens")),
+            **_token_counts(usage),
+            "calls": _model_calls(usage, _str(message.get("model"))),
             "service_tier": _str(usage.get("service_tier")),
             "speed": _str(usage.get("speed")),
             "project": _project(line.get("cwd")),
             "git_branch": _str(line.get("gitBranch")),
             "claude_code_version": _str(line.get("version")),
         }
+
+
+def _token_counts(usage: dict) -> Dict[str, Optional[int]]:
+    cache = usage.get("cache_creation") if isinstance(usage.get("cache_creation"), dict) else {}
+    return {
+        "input_tokens": _int(usage.get("input_tokens")),
+        "output_tokens": _int(usage.get("output_tokens")),
+        "cache_read_tokens": _int(usage.get("cache_read_input_tokens")),
+        "cache_creation_tokens": _int(usage.get("cache_creation_input_tokens")),
+        "cache_creation_5m_tokens": _int(cache.get("ephemeral_5m_input_tokens")),
+        "cache_creation_1h_tokens": _int(cache.get("ephemeral_1h_input_tokens")),
+    }
+
+
+def _model_calls(usage: dict, response_model: Optional[str]) -> List[dict]:
+    """The metered model calls behind one response, from `usage.iterations`.
+
+    Top-level usage leaves out advisor calls, so the iterations are the full record. If no
+    iteration carries token counts, the top-level block is the one call.
+    """
+    iterations = usage.get("iterations")
+    counted = [i for i in iterations
+               if isinstance(i, dict) and ("input_tokens" in i or "output_tokens" in i)
+               ] if isinstance(iterations, list) else []
+    return [{
+        "call_index": index,
+        "type": (_str(call.get("type")) if counted else None) or "message",
+        "model": (_str(call.get("model")) if counted else None) or response_model,
+        **_token_counts(call),
+    } for index, call in enumerate(counted or [usage])]
 
 
 def _build_session(session_id: str, scans: List[_FileScan],
@@ -322,8 +347,16 @@ def _build_session(session_id: str, scans: List[_FileScan],
         "claude_code_version": r["claude_code_version"],
     } for r in responses]
 
+    model_call_lines = [{
+        "kind": "model_call",
+        "session_id": session_id,
+        "message_id": r["message_id"],
+        "agent_id": r["agent_id"],
+        **call,
+    } for r in responses for call in r["calls"]]
+
     key = f"year={started.year:04d}/month={started.month:02d}/{session_id}.jsonl"
-    return key, [session_line, *response_lines, *tool_calls]
+    return key, [session_line, *response_lines, *model_call_lines, *tool_calls]
 
 
 SAFE_SESSION_ID_RE = re.compile(r"^[A-Za-z0-9._-]+$")

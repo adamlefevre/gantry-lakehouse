@@ -15,3 +15,11 @@ _Avoid_: Telemetry (unqualified), factory logs
 **Session telemetry**:
 Usage metadata from the owner's own Claude Code sessions: models, token counts and timing, never prompts, code or tool output.
 _Avoid_: Telemetry (unqualified), transcripts, chat history
+
+**Response**:
+One reply in a Claude Code session, identified by its message ID. It is made of one or more Model calls.
+_Avoid_: Model response, message, turn
+
+**Model call**:
+One separately metered use of a model within a Response, with its own model and token counts. An advisor consultation is a Model call.
+_Avoid_: Iteration, request

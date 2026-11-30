@@ -196,6 +196,9 @@ RESPONSE_FIELDS = {"kind", "session_id", "message_id", "agent_id", "is_subagent"
                    "model", "input_tokens", "output_tokens", "cache_read_tokens",
                    "cache_creation_tokens", "cache_creation_5m_tokens", "cache_creation_1h_tokens",
                    "service_tier", "speed", "project", "git_branch", "claude_code_version"}
+MODEL_CALL_FIELDS = {"kind", "session_id", "message_id", "agent_id", "call_index", "type", "model",
+                     "input_tokens", "output_tokens", "cache_read_tokens", "cache_creation_tokens",
+                     "cache_creation_5m_tokens", "cache_creation_1h_tokens"}
 TOOL_CALL_FIELDS = {"kind", "session_id", "message_id", "agent_id", "seq", "timestamp", "tool",
                     "is_error", "exit_code"}
 
@@ -213,7 +216,8 @@ def test_one_object_per_session_grouping_subagent_files(projects, tmp_path):
 
 def test_lines_carry_exactly_the_contract_fields(projects, tmp_path):
     out, keys = run(projects, tmp_path)
-    expected = {"session": SESSION_FIELDS, "response": RESPONSE_FIELDS, "tool_call": TOOL_CALL_FIELDS}
+    expected = {"session": SESSION_FIELDS, "response": RESPONSE_FIELDS,
+                "model_call": MODEL_CALL_FIELDS, "tool_call": TOOL_CALL_FIELDS}
     for line in read_object(out, keys[0]):
         assert set(line) == expected[line["kind"]], line["kind"]
 
@@ -228,6 +232,45 @@ def test_repeated_message_id_yields_one_response_with_last_line(projects, tmp_pa
             r["cache_creation_5m_tokens"], r["cache_creation_1h_tokens"]) == (10, 20, 300, 40, 0, 40)
     assert (r["model"], r["service_tier"], r["speed"]) == ("claude-opus-5-5", "standard", "standard")
     assert (r["project"], r["git_branch"], r["claude_code_version"]) == ("myproject", "main", VERSION)
+
+
+def test_response_without_counted_iterations_has_one_call_from_top_level_usage(projects, tmp_path):
+    out, keys = run(projects, tmp_path)
+    calls = [c for c in by_kind(read_object(out, keys[0]), "model_call") if c["message_id"] == "msg_A"]
+    assert [(c["call_index"], c["type"], c["model"], c["input_tokens"], c["output_tokens"],
+             c["cache_creation_1h_tokens"]) for c in calls] == [
+        (0, "message", "claude-opus-5-5", 10, 20, 40)]
+
+
+def _iteration(kind, inp, out, read, m5, h1, **extra):
+    return {"type": kind, "input_tokens": inp, "output_tokens": out,
+            "cache_read_input_tokens": read, "cache_creation_input_tokens": m5 + h1,
+            "cache_creation": {"ephemeral_5m_input_tokens": m5, "ephemeral_1h_input_tokens": h1},
+            **extra}
+
+
+def test_advisor_call_and_each_cache_split_come_from_iterations(tmp_path):
+    # Top-level usage sums the message iterations, omits the advisor, and its cache split
+    # covers only the first iteration.
+    usage = _usage(inp=4, out=500, read=900, create=90, m5=0, h1=70)
+    usage["iterations"] = [
+        _iteration("message", 2, 400, 400, 0, 70),
+        _iteration("advisor_message", 8000, 300, 0, 0, 0, model="claude-fable-5-2",
+                   extra_text=SENTINELS["prompt"]),
+        _iteration("message", 2, 100, 500, 20, 0),
+    ]
+    root = tmp_path / "projects"
+    write_jsonl(root / "p" / f"{SID}.jsonl", [
+        assistant("msg_adv", "2026-11-10T09:00:00.000Z", [], usage=usage)])
+    out, keys = run(root, tmp_path)
+    calls = by_kind(read_object(out, keys[0]), "model_call")
+    assert [(c["call_index"], c["type"], c["model"], c["input_tokens"], c["output_tokens"],
+             c["cache_creation_5m_tokens"], c["cache_creation_1h_tokens"]) for c in calls] == [
+        (0, "message", "claude-opus-5-5", 2, 400, 0, 70),
+        (1, "advisor_message", "claude-fable-5-2", 8000, 300, 0, 0),
+        (2, "message", "claude-opus-5-5", 2, 100, 20, 0),
+    ]
+    assert SENTINELS["prompt"].encode() not in (out / keys[0]).read_bytes()
 
 
 def test_session_line_summarises_the_session(projects, tmp_path):

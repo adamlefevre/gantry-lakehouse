@@ -3,17 +3,24 @@
     python -m pipelines.sync_sessions [--source DIR] [--labels FILE] [--dry-run DIR]
 
 Runs the extraction (`pipelines/session_extract.py`) into a temporary directory, then uploads
-each landing object to `session-telemetry/<key>` in `R2_BUCKET_NAME`, overwriting by key, so
-re-running is safe. `--dry-run DIR` writes the objects to DIR and uploads nothing.
+each changed session to `R2_BUCKET_NAME` as a new version,
+`session-telemetry/year=YYYY/month=MM/<sessionId>/<syncedAtUtc>.jsonl`. Nothing is overwritten
+or deleted, and re-running is safe: an unchanged session uploads nothing. A session whose local
+files no longer hold every response in its newest version is skipped with a warning, so the
+newest version is always the most complete. `--dry-run DIR` writes the objects to DIR and
+uploads nothing.
 
 Only the private bucket is allowed: the demo bucket is refused.
 """
 import argparse
+import json
 import os
+import re
 import sys
 import tempfile
+from datetime import datetime, timezone
 from pathlib import Path
-from typing import Iterable
+from typing import Dict, Iterable, Optional, Set, Tuple
 
 from pipelines.session_extract import LabelError, extract_sessions, load_labels
 
@@ -30,17 +37,64 @@ def check_bucket(bucket: str) -> None:
         raise SystemExit(f"Refusing to upload session telemetry to the public demo bucket {bucket!r}.")
 
 
-def upload(client, bucket: str, local_dir: Path, keys: Iterable[str]) -> int:
-    count = 0
+# A version, or an object written before versions existed (`<sessionId>.jsonl`).
+KEY_RE = re.compile(
+    r"^session-telemetry/(?P<month>year=\d{4}/month=\d{2})/(?P<session>[^/]+?)"
+    r"(?:/(?P<version>\d{8}T\d{9}Z))?\.jsonl$")
+
+
+def newest_versions(client, bucket: str) -> Dict[str, Tuple[str, str]]:
+    """Map each session ID in the landing zone to its newest version's (key, month prefix)."""
+    newest: Dict[str, Tuple[str, str, str]] = {}
+    pages = client.get_paginator("list_objects_v2").paginate(Bucket=bucket, Prefix=LANDING_PREFIX)
+    for page in pages:
+        for obj in page.get("Contents", []):
+            m = KEY_RE.match(obj["Key"])
+            if not m:
+                continue
+            version = m["version"] or ""  # an unversioned object sorts oldest
+            if m["session"] not in newest or version > newest[m["session"]][0]:
+                newest[m["session"]] = (version, obj["Key"], m["month"])
+    return {session: (key, month) for session, (_, key, month) in newest.items()}
+
+
+def message_ids(body: bytes) -> Set[str]:
+    lines = (json.loads(line) for line in body.splitlines() if line.strip())
+    return {line["message_id"] for line in lines if line.get("kind") == "response"}
+
+
+def version_name(now: Optional[datetime] = None) -> str:
+    now = now or datetime.now(timezone.utc)
+    return now.strftime("%Y%m%dT%H%M%S") + f"{now.microsecond // 1000:03d}Z"
+
+
+def upload(client, bucket: str, local_dir: Path, keys: Iterable[str]) -> Tuple[int, int]:
+    """Upload each changed session as a new version. Returns (uploaded, skipped as incomplete)."""
+    existing = newest_versions(client, bucket)
+    uploaded = skipped = 0
     for key in keys:
+        month, name = key.rsplit("/", 1)
+        session_id = name[: -len(".jsonl")]
+        body = (Path(local_dir) / key).read_bytes()
+        if session_id in existing:
+            old_key, month = existing[session_id]  # a session stays under its first month
+            old = client.get_object(Bucket=bucket, Key=old_key)["Body"].read()
+            if old == body:
+                continue
+            missing = message_ids(old) - message_ids(body)
+            if missing:
+                print(f"Warning: skipped session {session_id}: the local files lack "
+                      f"{len(missing)} responses that {old_key} holds.", file=sys.stderr)
+                skipped += 1
+                continue
         client.put_object(
             Bucket=bucket,
-            Key=LANDING_PREFIX + key,
-            Body=(Path(local_dir) / key).read_bytes(),
+            Key=f"{LANDING_PREFIX}{month}/{session_id}/{version_name()}.jsonl",
+            Body=body,
             ContentType="application/x-ndjson",
         )
-        count += 1
-    return count
+        uploaded += 1
+    return uploaded, skipped
 
 
 def main(argv=None) -> int:
@@ -73,8 +127,9 @@ def main(argv=None) -> int:
 
     with tempfile.TemporaryDirectory() as tmp:
         keys = extract_sessions(args.source, Path(tmp), labels)
-        count = upload(get_s3_client(), bucket, Path(tmp), keys)
-    print(f"Uploaded {count} sessions to r2://{bucket}/{LANDING_PREFIX}")
+        uploaded, skipped = upload(get_s3_client(), bucket, Path(tmp), keys)
+    print(f"Uploaded {uploaded} sessions to r2://{bucket}/{LANDING_PREFIX} "
+          f"({len(keys) - uploaded - skipped} unchanged, {skipped} skipped)")
     return 0
 
 

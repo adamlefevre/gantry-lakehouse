@@ -7,10 +7,14 @@ Only the fields below leave the laptop. Prompts, code, tool output and transcrip
 ## Where
 
 - Bucket: the private bucket (`R2_BUCKET_NAME`). Never `gantry-demo`; the sync refuses it.
-- Key: `session-telemetry/year=YYYY/month=MM/<sessionId>.jsonl`.
-  - Year and month are UTC, from the session's earliest response timestamp across the main file and its subagent files.
-  - A resumed session keeps its key, and a re-run of the sync overwrites it.
-- One object per session ID. Claude Code writes a session to `<project dir>/<sessionId>.jsonl`, and each of its subagents to `<project dir>/<sessionId>/subagents/agent-<id>.jsonl`. They are one object.
+- Key: `session-telemetry/year=YYYY/month=MM/<sessionId>/<syncedAtUtc>.jsonl`.
+  - One object is one **version** of one session. `<syncedAtUtc>` is `YYYYMMDDTHHMMSSsssZ` (milliseconds), so names sort in sync order.
+  - Year and month are UTC, from the session's earliest response timestamp across the main file and its subagent files. Later versions stay under the first version's month.
+  - Objects keyed `<sessionId>.jsonl`, written before versions existed, count as the oldest version and have no `model_call` lines.
+- Versions are never overwritten. The sync and the loader never delete them. Only the owner may delete a version, and only to remove data this contract forbids.
+- The sync writes a version only if its bytes differ from the newest version's, and only if it holds every `message_id` in the newest version. Otherwise (local files were pruned) it skips the session and warns. So a session resumed after part of it was pruned is not synced again.
+- **Readers use the newest version of each session and ignore the others.**
+- One object per session ID per version. Claude Code writes a session to `<project dir>/<sessionId>.jsonl`, and each of its subagents to `<project dir>/<sessionId>/subagents/agent-<id>.jsonl`. They are one object.
 - A session with no model responses produces no object.
 
 ## Lines
@@ -18,6 +22,7 @@ Only the fields below leave the laptop. Prompts, code, tool output and transcrip
 JSON Lines. Every line has a `kind`:
 - the `session` line comes first;
 - then the `response` lines, ordered by timestamp, then message ID;
+- then the `model_call` lines, in the order of their responses, then by `call_index`;
 - then the `tool_call` lines, main session first, then each subagent by `agent_id`, each in `seq` order.
 
 Readers must ignore kinds and fields they don't know.
@@ -44,6 +49,8 @@ Paths are compared after turning `\` into `/`, collapsing repeated `/`, and lowe
 
 ### `response` (one per message ID)
 
+Its token fields are Claude Code's top-level usage. **Don't total them:** they leave out advisor calls, and their 5-minute/1-hour split can cover only part of the response. Sum `model_call` lines instead.
+
 | Field | Type | Notes |
 |---|---|---|
 | `kind` | `"response"` | |
@@ -64,6 +71,26 @@ Paths are compared after turning `\` into `/`, collapsing repeated `/`, and lowe
 | `project` | string \| null | Per response: the working directory can change within a session. |
 | `git_branch` | string \| null | Per response. |
 | `claude_code_version` | string \| null | |
+
+### `model_call` (one or more per response)
+
+One separately metered use of a model, from `usage.iterations`. If no iteration carries token counts, one call is built from the top-level usage.
+
+| Field | Type | Notes |
+|---|---|---|
+| `kind` | `"model_call"` | |
+| `session_id` | string | |
+| `message_id` | string | With `call_index`, the key. |
+| `agent_id` | string \| null | As on `response`. |
+| `call_index` | number | Position among the response's calls, from 0. |
+| `type` | string | The iteration's type, for example `message` or `advisor_message`. |
+| `model` | string \| null | The iteration's model, or the response's if it names none. |
+| `input_tokens` | number \| null | Uncached input. |
+| `output_tokens` | number \| null | |
+| `cache_read_tokens` | number \| null | |
+| `cache_creation_tokens` | number \| null | All cache writes. |
+| `cache_creation_5m_tokens` | number \| null | |
+| `cache_creation_1h_tokens` | number \| null | |
 
 ### `tool_call` (one per tool use)
 
@@ -97,7 +124,7 @@ Other tools always have `null`.
 }
 ```
 
-A value outside the enums, an unknown key, or a malformed file stops the sync before anything is written. Relabelling and re-running the sync overwrites the object.
+A value outside the enums, an unknown key, or a malformed file stops the sync before anything is written. Relabelling and re-running the sync writes a new version.
 
 ## Never written
 
@@ -108,9 +135,18 @@ A value outside the enums, an unknown key, or a malformed file stops the sync be
 - MCP server and tool names, and the names of unknown tools.
 - Request IDs, inference geography, and any field not listed above.
 
+## Evidence
+
+Structure-only inspection on 2026-11-30 (UTC): keys, types and counts. The last count covered 39 sessions, Claude Code 2.1.111 to 2.1.332.
+
+- **Repeated message IDs:** 533 of 707 had 2 to 10 lines. Token counts never differed between them. An earlier snapshot found no message ID spanning two files.
+- **Subagents:** all 17 subagent lines had `isSidechain: true`, sat under `subagents/` and carried the parent's session ID.
+- **Advisor calls:** in a later dry run of the extraction (41 sessions, 746 responses, 764 model calls, 9 of them `advisor_message`), every response's top-level token counts equalled the sum of its `message` calls, so advisor tokens were left out. Counting all calls added about 1.3 million tokens (1.6%). On the one advisor response examined in detail, the top-level cache split covered only the first iteration.
+
 ## Known limits
 
-- Claude Code's own cost summary counts more tokens than the response lines add up to. Some background calls are never written as responses (#4).
+- Claude Code's own cost summary and the logged calls don't add up to each other. In one session the advisor calls matched the missing total for one model exactly. A small Haiku model appears in the summary but in no response. Other sessions differ in both directions, so the cause is only partly known.
+- **Open risk: resume in a later month.** No inspected session crosses a month. It is assumed that resuming appends to the same file under the same session ID and keeps earlier lines. To check: after a month boundary (UTC), resume a session from the earlier month, send one message, and confirm those three things.
 - `files_modified` misses edits made through shell commands.
 - The session file format is not a published contract. Unknown line types and unparseable lines are skipped.
 

@@ -46,12 +46,13 @@ This covers 40 session files and 6 subagent files, from Claude Code 2.1.111 to 2
 ## Decision
 
 1. **One landing object per session, grouping the main file and its subagent files.**
-   - The key stays `session-telemetry/year=YYYY/month=MM/<sessionId>.jsonl`.
-   - Year and month come from the session's earliest response timestamp across the group, so a resumed session keeps its key.
+   - Each changed sync writes a new version, `session-telemetry/year=YYYY/month=MM/<sessionId>/<syncedAtUtc>.jsonl`. No version is overwritten, so pruned local files or a faulty sync can't damage what is saved. A version that would lack a response the newest one holds is not written, so readers need only the newest.
+   - Year and month come from the session's earliest response timestamp across the group, and later versions stay under that month.
    - Grouping by session ID matters: keyed per file, a subagent's object would overwrite its parent's.
 2. **Each line has a `kind`:**
    - one `session` line, first;
    - one `response` line per message ID (ADR 0001 decision 6);
+   - one `model_call` line per metered model call in a response, from `usage.iterations`. Top-level usage omits advisor calls, so token totals come from these lines;
    - one `tool_call` line per tool use.
    A reader that knows only `response` lines can filter on `kind`.
 3. **`response` lines** keep ADR 0001's fields and add `agent_id` (null in the main session). They also add the price-relevant usage split #4 found: 5-minute and 1-hour cache writes, `service_tier` and `speed`. These are metadata, cheap to keep, and unrecoverable after pruning.
@@ -96,8 +97,10 @@ This covers 40 session files and 6 subagent files, from Claude Code 2.1.111 to 2
 
 ## Consequences
 
-- ADR 0001 decision 6 becomes "one row per Response", and the `session_telemetry` table gains two sibling tables, one row per session and one row per tool call (#7). Cost is still derived at query time.
-- A session's outcome and task type are only as good as the labelling. Unlabelled sessions are still useful for tool order and exit codes, and can be labelled later by re-running the sync, which overwrites the object.
+- ADR 0001 decision 6 becomes "one row per Response", and the `session_telemetry` table gains three sibling tables: one row per session, per Model call and per tool call (#7). Cost is derived at query time from the Model call rows.
+- The landing zone grows with every sync of a changed session.
+- A session resumed after some of its local files were pruned is no longer synced. Keeping a local copy of the session files covers that.
+- A session's outcome and task type are only as good as the labelling. Unlabelled sessions are still useful for tool order and exit codes, and can be labelled later by re-running the sync, which writes a new version.
 - The tool allowlist must be updated when Claude Code adds a tool, or that tool shows up as `other`. Old objects keep `other`.
 - `files_modified` undercounts sessions that edit through the shell.
 - The session telemetry contract is owned here and is not the factory's telemetry contract. Gantry's `docs/telemetry.md` is unchanged. When the local runner's eval runs write task telemetry (Phase 3), any new fields, such as `outcome` from gantry #19, are a change to that contract, made in gantry.

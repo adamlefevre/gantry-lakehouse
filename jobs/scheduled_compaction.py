@@ -23,28 +23,18 @@ r2_secret = modal.Secret.from_name("r2-credentials")
     memory=4096
 )
 def run_daily_compaction():
-    from pipelines.compact import (
-        get_s3_client,
-        init_duckdb,
-        discover_small_files,
-        pack_batches,
-        compact_partition_batch,
-        TARGET_BATCH_BYTES,
-    )
+    """Nightly maintenance: rebuild every lake table, then compact `data/` (pipelines/nightly.py).
 
-    s3_client = get_s3_client()
-    con = init_duckdb()
+    Every step runs even if an earlier one fails. Any failure is raised at the end, so the run
+    shows as failed on Modal after the other tables and compaction have finished.
+    """
+    from pipelines.nightly import run_nightly
 
-    partitioned_files = discover_small_files(s3_client)
-    processed, files_compacted = 0, 0
-    for partition_dir, files in partitioned_files.items():
-        batches = pack_batches(files, TARGET_BATCH_BYTES)
-        for batch in batches:
-            compact_partition_batch(con, partition_dir, batch)
-            files_compacted += len(batch)
-        processed += 1
-
-    return {"status": "success", "processed_partitions": processed, "files_compacted": files_compacted}
+    result = run_nightly()
+    print(f"Nightly run: {result}")
+    if result["failed"]:
+        raise RuntimeError(f"Nightly run finished with failures: {result['failed']}")
+    return result
 
 @app.local_entrypoint()
 def main():

@@ -119,14 +119,20 @@ def compact_partition_batch(con: duckdb.DuckDBPyConnection, partition_dir: str, 
         Delete={"Objects": delete_objects, "Quiet": True}
     )
 
-def main():
-    s3_client = get_s3_client()
-    con = init_duckdb()
+def run_compaction(s3_client, con: duckdb.DuckDBPyConnection) -> Dict[str, int]:
+    """Compact every small-file partition under `data/`. Shared by `main()` and the nightly job."""
     partitioned_files = discover_small_files(s3_client)
+    processed, files_compacted = 0, 0
     for partition_dir, files in partitioned_files.items():
         batches = pack_batches(files, TARGET_BATCH_BYTES)
         for batch in batches:
             compact_partition_batch(con, partition_dir, batch)
+            files_compacted += len(batch)
+        processed += 1
+    return {"processed_partitions": processed, "files_compacted": files_compacted}
+
+def main():
+    run_compaction(get_s3_client(), init_duckdb())
 
 if __name__ == "__main__":
     main()

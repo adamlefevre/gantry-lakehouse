@@ -8,7 +8,7 @@ DEMO_BUCKET_NAME ?= gantry-demo
 # Session telemetry sync (docs/session-telemetry.md). SYNC_ARGS can pass --source or --labels.
 SESSION_DRY_RUN_DIR ?= .session-telemetry-dry-run
 
-.PHONY: help init-bucket cors ingest compact test test-offline modal-test modal-deploy clean demo-init demo-ingest sync-sessions sync-sessions-dry
+.PHONY: help init-bucket cors ingest compact load-tables test test-offline modal-test modal-deploy clean demo-init demo-ingest sync-sessions sync-sessions-dry
 
 help:
 	@echo "gantry-lakehouse commands:"
@@ -16,10 +16,11 @@ help:
 	@echo "  make cors         - Apply open CORS to the demo bucket (refuses any other bucket)"
 	@echo "  make ingest       - Stream NYC Taxi parquet sample into R2 via DuckDB"
 	@echo "  make compact      - Run partition bin-packing & compaction locally"
+	@echo "  make load-tables  - Rebuild every lake/ table (task + session telemetry) in R2 from the landing zones"
 	@echo "  make test-offline - Run offline tests: loader on local dirs, compaction on a local S3 stand-in (no credentials)"
 	@echo "  make test         - Run ephemeral integration tests against real R2"
-	@echo "  make modal-test   - Run scheduled compaction once on Modal (real bucket; deletes source files)"
-	@echo "  make modal-deploy - Deploy the daily compaction cron to Modal"
+	@echo "  make modal-test   - Run the nightly job once on Modal: all tables, then compaction (real bucket; deletes source files)"
+	@echo "  make modal-deploy - Deploy the nightly cron (tables + compaction) to Modal"
 	@echo "  make clean        - Delete the R2 bucket"
 	@echo "  make demo-init    - Create the public demo bucket and apply open CORS"
 	@echo "  make demo-ingest  - Ingest the NYC Taxi sample into the demo bucket"
@@ -49,6 +50,11 @@ compact:
 	@echo "==> Running partition compaction on r2://$(R2_BUCKET_NAME)..."
 	python pipelines/compact.py
 
+# Same tables as the nightly job; one failing table doesn't stop the others (exit 1 at the end).
+load-tables:
+	@echo "==> Rebuilding lake tables in r2://$(R2_BUCKET_NAME)/lake/..."
+	python -m pipelines.load_tables
+
 test-offline:
 	@echo "==> Running offline tests (local dirs + local S3 stand-in, no credentials)..."
 	pytest tests/offline -v
@@ -58,11 +64,11 @@ test:
 	pytest tests/live -v -s
 
 modal-test:
-	@echo "==> Running scheduled compaction once on Modal (real bucket)..."
+	@echo "==> Running the nightly job (tables, then compaction) once on Modal (real bucket)..."
 	modal run jobs/scheduled_compaction.py
 
 modal-deploy:
-	@echo "==> Deploying daily scheduled compaction job to Modal..."
+	@echo "==> Deploying the nightly job (tables, then compaction) to Modal..."
 	modal deploy jobs/scheduled_compaction.py
 
 clean:

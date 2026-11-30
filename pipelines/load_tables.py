@@ -1,13 +1,25 @@
-"""Rebuild lake tables from landing zones (ADR 0001).
+"""Rebuild lake tables from landing zones (ADR 0001, ADR 0002).
+
+    python -m pipelines.load_tables      # make load-tables: rebuild every table in R2_BUCKET_NAME
 
 Each table is one Parquet file, rebuilt in full from its landing zone and written with a single
 `COPY ... TO`, so on R2 the replacement is one atomic PUT. Locations are plain path or URL
 strings: a local directory works the same as `r2://<bucket>/telemetry`. The caller supplies the
 DuckDB connection (with the R2 secret when reading or writing R2). Nothing here reads
-environment variables, and nothing is ever written, rewritten or deleted in a landing zone.
+environment variables except `main()`, and nothing is ever written, rewritten or deleted in a
+landing zone.
+
+Tables (`TABLES`), relative to the bucket root:
+- `lake/task_telemetry.parquet` from `telemetry/`: one row per Task.
+- `lake/session_telemetry/{sessions,responses,model_calls,tool_calls}.parquet` from
+  `session-telemetry/`: one row per `session`, `response`, `model_call` and `tool_call` line of
+  the newest version of each session (contract: `docs/session-telemetry.md`).
 """
 import os
-from typing import Dict
+import re
+import sys
+import traceback
+from typing import Callable, Dict, List, Tuple
 
 import duckdb
 
@@ -63,6 +75,11 @@ def _has_files(con: duckdb.DuckDBPyConnection, pattern: str) -> bool:
     return con.execute(f"SELECT count(*) FROM glob({_sql_str(pattern)})").fetchone()[0] > 0
 
 
+def _empty_select(columns: Dict[str, str]) -> str:
+    empty = ", ".join(f'CAST(NULL AS {sql_type}) AS "{name}"' for name, sql_type in columns.items())
+    return f"SELECT {empty} WHERE false"
+
+
 def _write_parquet(con: duckdb.DuckDBPyConnection, select_sql: str, output: str) -> int:
     if not _is_url(output):
         parent = os.path.dirname(os.path.abspath(output))
@@ -86,11 +103,7 @@ def build_task_telemetry(
     pattern = landing_zone.rstrip("/") + "/**/*.json"
 
     if not _has_files(con, pattern):
-        empty = ", ".join(
-            f"CAST(NULL AS {sql_type}) AS {name}"
-            for name, sql_type in TASK_TELEMETRY_COLUMNS.items()
-        )
-        return _write_parquet(con, f"SELECT {empty} WHERE false", output)
+        return _write_parquet(con, _empty_select(TASK_TELEMETRY_COLUMNS), output)
 
     landing_columns = ", ".join(
         f"{name}: {_sql_str(sql_type)}" for name, sql_type in TASK_TELEMETRY_LANDING_FIELDS.items()
@@ -122,3 +135,306 @@ def build_task_telemetry(
         ORDER BY completed_at, task_id
     """
     return _write_parquet(con, select_sql, output)
+
+
+# --- Session telemetry (contract v1, docs/session-telemetry.md) --------------------------------
+
+# `.../year=YYYY/month=MM/<sessionId>/<syncedAtUtc>.jsonl` is one version of a session.
+# `.../year=YYYY/month=MM/<sessionId>.jsonl` predates versions and is the oldest one.
+SESSION_OBJECT_RE = re.compile(
+    r"/year=\d{4}/month=\d{2}/(?P<session>[^/]+?)(?:/(?P<version>\d{8}T\d{9}Z))?\.jsonl$")
+
+_TOKEN_COLUMNS: Dict[str, str] = {
+    "input_tokens": "BIGINT",
+    "output_tokens": "BIGINT",
+    "cache_read_tokens": "BIGINT",
+    "cache_creation_tokens": "BIGINT",
+    "cache_creation_5m_tokens": "BIGINT",
+    "cache_creation_1h_tokens": "BIGINT",
+}
+
+# Table columns, declared, not inferred. Every column but `total_tokens` is the contract field
+# of the same name; `kind` is implied by the table. `total_tokens` is input + output +
+# cache-read + cache-creation tokens summed over `model_call` lines only: the token fields on
+# `response` lines leave out advisor calls and are never totalled. No cost column: cost is
+# derived at query time.
+SESSION_COLUMNS: Dict[str, str] = {
+    "session_id": "VARCHAR",
+    "contract_version": "BIGINT",
+    "started_at": "TIMESTAMPTZ",
+    "ended_at": "TIMESTAMPTZ",
+    "project": "VARCHAR",
+    "claude_code_version": "VARCHAR",
+    "response_count": "BIGINT",
+    "tool_call_count": "BIGINT",
+    "files_read": "BIGINT",
+    "files_modified": "BIGINT",
+    "task_type": "VARCHAR",
+    "outcome": "VARCHAR",
+    "total_tokens": "BIGINT",
+}
+
+RESPONSE_COLUMNS: Dict[str, str] = {
+    "session_id": "VARCHAR",
+    "message_id": "VARCHAR",
+    "agent_id": "VARCHAR",
+    "is_subagent": "BOOLEAN",
+    "timestamp": "TIMESTAMPTZ",
+    "model": "VARCHAR",
+    **_TOKEN_COLUMNS,
+    "service_tier": "VARCHAR",
+    "speed": "VARCHAR",
+    "project": "VARCHAR",
+    "git_branch": "VARCHAR",
+    "claude_code_version": "VARCHAR",
+    "total_tokens": "BIGINT",
+}
+
+MODEL_CALL_COLUMNS: Dict[str, str] = {
+    "session_id": "VARCHAR",
+    "message_id": "VARCHAR",
+    "agent_id": "VARCHAR",
+    "call_index": "BIGINT",
+    "type": "VARCHAR",
+    "model": "VARCHAR",
+    **_TOKEN_COLUMNS,
+    "total_tokens": "BIGINT",
+}
+
+TOOL_CALL_COLUMNS: Dict[str, str] = {
+    "session_id": "VARCHAR",
+    "message_id": "VARCHAR",
+    "agent_id": "VARCHAR",
+    "seq": "BIGINT",
+    "timestamp": "TIMESTAMPTZ",
+    "tool": "VARCHAR",
+    "is_error": "BOOLEAN",
+    "exit_code": "BIGINT",
+}
+
+DERIVED_COLUMNS = {"total_tokens"}
+
+# Every landing field any table reads. They are read as JSON and cast per kind, so a line of an
+# unknown kind is never cast, and a field of the same name with another type there can't fail
+# the build. Fields not listed here are ignored.
+SESSION_TELEMETRY_LANDING_FIELDS: List[str] = sorted(
+    {"kind"} | {name for columns in (SESSION_COLUMNS, RESPONSE_COLUMNS, MODEL_CALL_COLUMNS,
+                                     TOOL_CALL_COLUMNS) for name in columns} - DERIVED_COLUMNS)
+
+# kind -> (columns, ORDER BY)
+SESSION_TELEMETRY_TABLES: Dict[str, Tuple[Dict[str, str], str]] = {
+    "session": (SESSION_COLUMNS, '"started_at", "session_id"'),
+    "response": (RESPONSE_COLUMNS, '"timestamp", "message_id"'),
+    "model_call": (MODEL_CALL_COLUMNS, '"session_id", "message_id", "call_index"'),
+    "tool_call": (TOOL_CALL_COLUMNS, '"session_id", "agent_id" NULLS FIRST, "seq"'),
+}
+
+
+def newest_session_versions(con: duckdb.DuckDBPyConnection, landing_zone: str) -> List[str]:
+    """The newest version of each session in the landing zone, as a sorted list of locations.
+
+    Versions are compared by their `<syncedAtUtc>` name; an unversioned `<sessionId>.jsonl` is
+    older than any version. Objects whose key doesn't follow the contract are ignored.
+    """
+    pattern = landing_zone.rstrip("/") + "/**/*.jsonl"
+    newest: Dict[str, Tuple[str, str]] = {}
+    for (location,) in con.execute(f"SELECT file FROM glob({_sql_str(pattern)})").fetchall():
+        m = SESSION_OBJECT_RE.search(location.replace("\\", "/"))
+        if not m:
+            continue
+        rank = (m["version"] or "", location)
+        if m["session"] not in newest or rank > newest[m["session"]]:
+            newest[m["session"]] = rank
+    return sorted(location for _, location in newest.values())
+
+
+def _field(name: str, sql_type: str) -> str:
+    """Cast one JSON landing field to its declared type. JSON null and a missing field are NULL."""
+    if sql_type in ("VARCHAR", "TIMESTAMPTZ"):
+        # ->> unquotes strings; TIMESTAMPTZ applies the ISO-8601 'Z'.
+        return f"CAST(\"{name}\" ->> '$' AS {sql_type})"
+    return f'CAST("{name}" AS {sql_type})'
+
+
+def _typed(columns: Dict[str, str]) -> str:
+    return ", ".join(f'{_field(name, t)} AS "{name}"'
+                     for name, t in columns.items() if name not in DERIVED_COLUMNS)
+
+
+def _session_telemetry_select(files: List[str], kind: str) -> str:
+    columns, order_by = SESSION_TELEMETRY_TABLES[kind]
+    landing_columns = ", ".join(f"{_sql_str(name)}: 'JSON'" for name in SESSION_TELEMETRY_LANDING_FIELDS)
+    file_list = "[" + ", ".join(_sql_str(f) for f in files) + "]"
+    tokens = [f'"{name}"' for name in ("input_tokens", "output_tokens", "cache_read_tokens",
+                                         "cache_creation_tokens")]
+    call_total = (f"CASE WHEN {' AND '.join(t + ' IS NULL' for t in tokens)} THEN NULL "
+                  f"ELSE {' + '.join(f'coalesce({t}, 0)' for t in tokens)} END")
+
+    if kind == "session":
+        body = f"""
+            SELECT {_typed(SESSION_COLUMNS)}, t.total_tokens AS "total_tokens"
+            FROM kept s
+            LEFT JOIN (SELECT _object, sum(total_tokens) AS total_tokens
+                       FROM model_calls GROUP BY _object) t ON t._object = s.filename
+            WHERE s._kind = 'session'
+        """
+    elif kind == "response":
+        body = f"""
+            SELECT {_typed(RESPONSE_COLUMNS)}, t.total_tokens AS "total_tokens"
+            FROM kept r
+            LEFT JOIN (SELECT _object, message_id AS _message_id, sum(total_tokens) AS total_tokens
+                       FROM model_calls GROUP BY _object, message_id) t
+              ON t._object = r.filename AND t._message_id = r._message_id
+            WHERE r._kind = 'response'
+        """
+    elif kind == "model_call":
+        body = "SELECT * FROM model_calls"
+    else:
+        body = f"SELECT {_typed(columns)} FROM kept WHERE _kind = {_sql_str(kind)}"
+
+    final = ", ".join(f'CAST("{name}" AS {t}) AS "{name}"' for name, t in columns.items())
+    return f"""
+        WITH lines AS (
+            SELECT *, "kind" ->> '$' AS _kind, "message_id" ->> '$' AS _message_id
+            FROM read_json(
+                {file_list},
+                columns = {{{landing_columns}}},
+                format = 'newline_delimited',
+                hive_partitioning = false,
+                filename = true
+            )
+        ),
+        -- One object is one session (its newest version), identified by its session line.
+        objects AS (
+            SELECT filename AS _object,
+                   CAST("started_at" ->> '$' AS TIMESTAMPTZ) AS _started_at,
+                   "session_id" ->> '$' AS _session_id
+            FROM lines
+            WHERE _kind = 'session'
+            QUALIFY row_number() OVER (PARTITION BY filename ORDER BY _started_at NULLS LAST) = 1
+        ),
+        -- A message ID found in several sessions belongs to the one that started first
+        -- (tie: lower session ID). Its response, model calls and tool calls come from there.
+        owners AS (
+            SELECT DISTINCT ON (l._message_id) l._message_id AS message_id, l.filename AS _object
+            FROM lines l LEFT JOIN objects o ON o._object = l.filename
+            WHERE l._kind IN ('response', 'model_call', 'tool_call') AND l._message_id IS NOT NULL
+            ORDER BY l._message_id, o._started_at ASC NULLS LAST, o._session_id ASC NULLS LAST,
+                     l.filename
+        ),
+        kept AS (
+            SELECT l.* FROM lines l LEFT JOIN owners w ON w.message_id = l._message_id
+            WHERE l._message_id IS NULL OR w._object = l.filename
+        ),
+        model_calls AS (
+            SELECT *, {call_total} AS total_tokens
+            FROM (
+                SELECT filename AS _object, {_typed(MODEL_CALL_COLUMNS)}
+                FROM kept WHERE _kind = 'model_call'
+            )
+        )
+        SELECT {final} FROM ({body}) ORDER BY {order_by}
+    """
+
+
+def _build_session_telemetry(con: duckdb.DuckDBPyConnection, landing_zone: str, output: str,
+                             kind: str) -> int:
+    _check_output_outside_landing(landing_zone, output)
+    files = newest_session_versions(con, landing_zone)
+    if not files:
+        return _write_parquet(con, _empty_select(SESSION_TELEMETRY_TABLES[kind][0]), output)
+    return _write_parquet(con, _session_telemetry_select(files, kind), output)
+
+
+def build_sessions(con: duckdb.DuckDBPyConnection, landing_zone: str, output: str) -> int:
+    """Rebuild the sessions table (one row per `session` line) and return the rows written.
+
+    Like every session telemetry table, it reads only the newest version of each session in
+    `landing_zone` (`year=YYYY/month=MM/<sessionId>/<syncedAtUtc>.jsonl`; an unversioned
+    `<sessionId>.jsonl` is the oldest). An empty or missing landing zone writes a zero-row
+    table with the full column set. `output` is replaced whole.
+    """
+    return _build_session_telemetry(con, landing_zone, output, "session")
+
+
+def build_responses(con: duckdb.DuckDBPyConnection, landing_zone: str, output: str) -> int:
+    """Rebuild the responses table (one row per message ID). See `build_sessions`.
+
+    A message ID in several sessions is kept from the session with the earliest `started_at`
+    (tie: lower session ID), and so are its model calls and tool calls.
+    """
+    return _build_session_telemetry(con, landing_zone, output, "response")
+
+
+def build_model_calls(con: duckdb.DuckDBPyConnection, landing_zone: str, output: str) -> int:
+    """Rebuild the model calls table (one row per `model_call` line). See `build_responses`."""
+    return _build_session_telemetry(con, landing_zone, output, "model_call")
+
+
+def build_tool_calls(con: duckdb.DuckDBPyConnection, landing_zone: str, output: str) -> int:
+    """Rebuild the tool calls table (one row per `tool_call` line). See `build_responses`."""
+    return _build_session_telemetry(con, landing_zone, output, "tool_call")
+
+
+# --- All tables --------------------------------------------------------------------------------
+
+Builder = Callable[[duckdb.DuckDBPyConnection, str, str], int]
+
+# Table name -> (builder, landing zone, output), both relative to the bucket root.
+TABLES: Dict[str, Tuple[Builder, str, str]] = {
+    "task_telemetry": (build_task_telemetry, "telemetry", "lake/task_telemetry.parquet"),
+    "sessions": (build_sessions, "session-telemetry", "lake/session_telemetry/sessions.parquet"),
+    "responses": (build_responses, "session-telemetry", "lake/session_telemetry/responses.parquet"),
+    "model_calls": (build_model_calls, "session-telemetry",
+                    "lake/session_telemetry/model_calls.parquet"),
+    "tool_calls": (build_tool_calls, "session-telemetry",
+                   "lake/session_telemetry/tool_calls.parquet"),
+}
+
+
+def build_all_tables(
+    con: duckdb.DuckDBPyConnection, root: str
+) -> Tuple[Dict[str, int], Dict[str, str]]:
+    """Rebuild every table in `TABLES` under `root` (`r2://<bucket>` or a local directory).
+
+    Returns (rows written per built table, error per failed table). A failing table is reported
+    on stderr and doesn't stop the others; its previous file, if any, is left in place.
+    """
+    root = root.rstrip("/")
+    rows: Dict[str, int] = {}
+    failed: Dict[str, str] = {}
+    for name, (builder, landing_zone, output) in TABLES.items():
+        try:
+            rows[name] = builder(con, f"{root}/{landing_zone}", f"{root}/{output}")
+        except Exception as e:  # one table's failure must not stop the others
+            traceback.print_exc(file=sys.stderr)
+            failed[name] = f"{type(e).__name__}: {e}"
+    return rows, failed
+
+
+def check_bucket(bucket: str) -> None:
+    """Refuse a missing bucket name and the public demo bucket: `lake/` tables are private."""
+    demo = {"gantry-demo", os.environ.get("DEMO_BUCKET_NAME") or "gantry-demo"}
+    if not bucket:
+        raise SystemExit("R2_BUCKET_NAME is not set.")
+    if bucket in demo:
+        raise SystemExit(f"Refusing to write lake tables to the public demo bucket {bucket!r}.")
+
+
+def main() -> int:
+    """`make load-tables`: rebuild every table in `R2_BUCKET_NAME`. Exit 1 if any failed."""
+    bucket = os.environ.get("R2_BUCKET_NAME", "")
+    check_bucket(bucket)
+    # compact.py reads its env at import time, so import it only here.
+    from pipelines.compact import init_duckdb
+
+    rows, failed = build_all_tables(init_duckdb(), f"r2://{bucket}")
+    for name, count in rows.items():
+        print(f"{name}: {count} rows")
+    for name, error in failed.items():
+        print(f"{name}: FAILED ({error})", file=sys.stderr)
+    return 1 if failed else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

@@ -6,24 +6,28 @@ An open-source, serverless lakehouse reference implementation:
 2. **Compute:** DuckDB querying Hive-partitioned Parquet directly over S3 range requests. (No catalog yet; DuckLake is a possible future addition.)
 3. **Scheduled Maintenance:** Serverless containerized compaction and cleanup running on **Modal** (daily cron, zero idle cost).
 4. **CI/CD:** GitHub Actions running PyTest integration tests against ephemeral test namespaces (`data/test_runs/run_<uuid>`).
-5. **Factory analytics store:** the [Gantry](https://github.com/adamlefevre/gantry) software factory writes task telemetry into this bucket under `telemetry/`. The record shape and path layout are a contract owned by the factory repo (`docs/telemetry.md` there). This repo is also the factory's first target repo (see `.gantry.yml`).
-6. **Public demo bucket:** `gantry-demo` holds only the NYC Taxi sample, with open CORS so a browser DuckDB-Wasm UI can read it. The main `gantry` bucket stays private. Each bucket has its own bucket-scoped API token.
+5. **Factory analytics store:** the [Gantry](https://github.com/adamlefevre/gantry) software factory writes task telemetry into this bucket under `telemetry/`, the task telemetry **landing zone**. The record shape and path layout are a contract owned by the factory repo (`docs/telemetry.md` there). This repo is also the factory's first target repo (see `.gantry.yml`).
+6. **Lake tables (ADR 0001):** a loader rebuilds each table in full from its landing zone as a single Parquet file under `lake/`, replaced whole on each build. `lake/task_telemetry.parquet` is built from `telemetry/` by `pipelines/load_tables.py`. Landing zones are read-only to this repo; `lake/` is owned by the loader. Vocabulary is in `GLOSSARY.md`: say "task telemetry" or "session telemetry", never "telemetry" unqualified.
+7. **Public demo bucket:** `gantry-demo` holds only the NYC Taxi sample, with open CORS so a browser DuckDB-Wasm UI can read it. The main `gantry` bucket stays private. Each bucket has its own bucket-scoped API token.
 
 ## Repository Layout
 ```text
 gantry-lakehouse/
 ├── pipelines/
 │   ├── ingest.py                  # Ingests public NYC Taxi parquet to Cloudflare R2
-│   └── compact.py                 # Bin-packs small files into ~128MB Parquet
+│   ├── compact.py                 # Bin-packs small files into ~128MB Parquet
+│   └── load_tables.py             # Rebuilds lake/ tables from landing zones (task telemetry)
 ├── jobs/
 │   └── scheduled_compaction.py    # Modal cron app for automated daily maintenance
 ├── tests/
-│   ├── offline/                   # moto S3 stand-in tests, no credentials (PR check)
+│   ├── offline/                   # No credentials, no network: loader on local dirs, compaction on moto (PR check, `make test-offline`)
 │   └── live/                      # Ephemeral R2 integration test (approval-gated in CI)
 ├── docs/
+│   ├── adr/                       # Architecture decisions (0001: lake tables from landing zones)
 │   ├── design-notes/              # Historical design context
 │   └── agents/                    # Issue tracker, triage labels, domain-doc conventions
 ├── .gantry.yml                    # Setup config for Gantry factory runs on this repo
+├── GLOSSARY.md                    # Domain vocabulary (landing zone, task telemetry, ...)
 ├── Makefile                       # Central orchestrator
 ├── .env.example                   # Template for secrets
 └── AGENTS.md                      # Agent context & instructions
@@ -33,9 +37,10 @@ gantry-lakehouse/
 - NEVER hardcode secrets or corporate identifiers.
 - Read credentials strictly from `.env` using `python-dotenv` locally and `modal.Secret` in remote jobs.
 - All R2 writes must be confined to the configured bucket (`R2_BUCKET_NAME`), or to `gantry-demo` when using the `DEMO_R2_*` token.
-- Never put telemetry or other non-public data in `gantry-demo`, and never apply CORS or public access to the private `gantry` bucket.
-- Always run tests against ephemeral prefixes (`data/test_runs/run_<uuid>`) and ensure fixtures clean up after themselves.
-- Never compact, rewrite or delete under `telemetry/` without checking the factory's telemetry contract first.
+- Never put task telemetry, session telemetry, `lake/` tables or other non-public data in `gantry-demo`, and never apply CORS or public access to the private `gantry` bucket.
+- Always run tests against ephemeral prefixes (`data/test_runs/run_<uuid>`) or pytest temporary directories, and ensure fixtures clean up after themselves.
+- Never rewrite or delete under any landing zone (today `telemetry/`). Landing zones are owned by their source and are the only input a table can be rebuilt from. The loader writes only to its output location under `lake/`.
+- Run the offline tests (`make test-offline`, i.e. `pytest tests/offline`) before finishing a change. They need no `.env` and no network.
 
 ## Agent skills
 

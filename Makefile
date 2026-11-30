@@ -13,7 +13,7 @@ SESSION_DRY_RUN_DIR ?= .session-telemetry-dry-run
 help:
 	@echo "gantry-lakehouse commands:"
 	@echo "  make init-bucket  - Provision the R2 bucket via Wrangler"
-	@echo "  make cors         - Apply CORS policy to the R2 bucket"
+	@echo "  make cors         - Apply open CORS to the demo bucket (refuses any other bucket)"
 	@echo "  make ingest       - Stream NYC Taxi parquet sample into R2 via DuckDB"
 	@echo "  make compact      - Run partition bin-packing & compaction locally"
 	@echo "  make test-offline - Run offline tests: loader on local dirs, compaction on a local S3 stand-in (no credentials)"
@@ -30,7 +30,12 @@ init-bucket:
 	@echo "==> Creating R2 bucket: $(R2_BUCKET_NAME)..."
 	npx wrangler r2 bucket create $(R2_BUCKET_NAME)
 
+# Refuses any bucket but the demo one, so the default .env can't open the private bucket.
 cors:
+	@if [ "$(R2_BUCKET_NAME)" != "$(DEMO_BUCKET_NAME)" ]; then \
+		echo "Refusing to apply open CORS to '$(R2_BUCKET_NAME)': only $(DEMO_BUCKET_NAME) may have it. Use make demo-init." >&2; \
+		exit 1; \
+	fi
 	@echo "==> Setting open CORS policy for DuckDB-Wasm / client read access..."
 	@echo '{"rules":[{"allowed":{"origins":["*"],"methods":["GET","HEAD"],"headers":["*"]},"exposeHeaders":["Content-Range","Content-Length","Accept-Ranges","ETag"],"maxAgeSeconds":3600}]}' > .cors.json
 	npx wrangler r2 bucket cors set $(R2_BUCKET_NAME) --file .cors.json --force

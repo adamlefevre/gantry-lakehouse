@@ -13,7 +13,7 @@ help:
 	@echo "  make cors         - Apply CORS policy to the R2 bucket"
 	@echo "  make ingest       - Stream NYC Taxi parquet sample into R2 via DuckDB"
 	@echo "  make compact      - Run partition bin-packing & compaction locally"
-	@echo "  make test-offline - Run offline tests against a local S3 stand-in (no credentials)"
+	@echo "  make test-offline - Run offline tests: loader on local dirs, compaction on a local S3 stand-in (no credentials)"
 	@echo "  make test         - Run ephemeral integration tests against real R2"
 	@echo "  make modal-test   - Run scheduled compaction once on Modal (real bucket; deletes source files)"
 	@echo "  make modal-deploy - Deploy the daily compaction cron to Modal"
@@ -40,7 +40,7 @@ compact:
 	python pipelines/compact.py
 
 test-offline:
-	@echo "==> Running offline tests (local S3 stand-in, no credentials)..."
+	@echo "==> Running offline tests (local dirs + local S3 stand-in, no credentials)..."
 	pytest tests/offline -v
 
 test:

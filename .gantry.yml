@@ -1,4 +1,4 @@
 # Config for the Gantry factory (https://github.com/adamlefevre/gantry), which works on this repo's issues.
 setup: pip install -r requirements.txt
-# Offline tests run against a local S3 stand-in and need no credentials.
+# Only the offline tests (loader on local dirs, compaction on a local S3 stand-in). No credentials.
 test: pytest tests/offline

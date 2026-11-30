@@ -87,14 +87,14 @@ discover_small_files ──► pack_batches ──► compact_partition_batch
 ```
 
 - Batches with fewer than 2 files are skipped.
-- Scope is `data/`, `.parquet` only. `telemetry/` JSON is never touched.
+- Scope is `data/`, `.parquet` only. The `telemetry/` landing zone and the `lake/` tables are never touched.
 - The source files are deleted only after the row count of the new file matches theirs.
 
 `jobs/scheduled_compaction.py` runs the same loop on Modal every day at **02:00 UTC** (2 CPU, 4 GB, 15-minute timeout). It reads credentials from the Modal secret `r2-credentials`.
 
 ## Testing
 
-`tests/offline/` runs compaction against a local moto S3 server and needs no credentials (`make test-offline`). It is the PR check.
+`tests/offline/` runs the task telemetry loader against local temporary directories and compaction against a local moto S3 server. It needs no `.env` and no credentials (`make test-offline`). It is the PR check and the Gantry factory's `test:` command.
 
 `tests/live/test_compaction_live.py` is an integration test against real R2:
 
@@ -127,6 +127,7 @@ The Makefile uses bash, so on Windows run it from Git Bash.
 | `make init-bucket` | Create `R2_BUCKET_NAME` with wrangler |
 | `make ingest` | Stream 500k NYC Taxi rows from the public source into R2 |
 | `make compact` | Run compaction locally. ⚠️ **Deletes** the source files it compacts |
+| `make test-offline` | Run the offline tests (loader + compaction), no credentials |
 | `make test` | Run the R2 integration test |
 | `make modal-test` | Run the compaction job once on Modal against the real bucket |
 | `make modal-deploy` | Deploy the daily cron to Modal |
@@ -141,11 +142,12 @@ The Makefile uses bash, so on Windows run it from Git Bash.
 gantry-lakehouse/
 ├── pipelines/
 │   ├── ingest.py                  # NYC Taxi parquet → R2 via DuckDB
-│   └── compact.py                 # small-file bin-packing + shared R2 clients
+│   ├── compact.py                 # small-file bin-packing + shared R2 clients
+│   └── load_tables.py             # rebuilds lake/ tables from landing zones
 ├── jobs/
 │   └── scheduled_compaction.py    # Modal app "gantry-maintenance", daily cron
 ├── tests/
-│   ├── offline/                   # moto-backed tests, no credentials
+│   ├── offline/                   # loader + moto-backed compaction tests, no credentials
 │   └── live/                      # ephemeral-prefix test against real R2
 ├── docs/
 │   ├── design-notes/              # historical design context
@@ -158,7 +160,8 @@ gantry-lakehouse/
 
 ## Gantry integration
 
-- **Telemetry:** the Gantry control plane writes one JSON record per task to `telemetry/year=YYYY/month=MM/<taskId>.json` in the private bucket. The record shape is a contract owned by the factory repo (`docs/telemetry.md` there).
+- **Task telemetry:** the Gantry control plane writes one JSON record per task to the `telemetry/` landing zone in the private bucket, at `telemetry/year=YYYY/month=MM/<taskId>.json`. The record shape is a contract owned by the factory repo (`docs/telemetry.md` there). This repo never rewrites or deletes it.
+- **Task telemetry table:** `pipelines/load_tables.py` (`build_task_telemetry`) rebuilds `lake/task_telemetry.parquet` in full from the landing zone (ADR 0001): one row per task with the latest `completed_at` winning, `patch` replaced by `patch_bytes`. It takes plain path or URL strings, so it runs against a local directory as well as R2.
 - **Target repo:** issues here labelled `ready-for-agent` are picked up by the factory. `.gantry.yml` runs the offline tests, which need no credentials, so factory runs here open regular PRs.
 
 ## Roadmap

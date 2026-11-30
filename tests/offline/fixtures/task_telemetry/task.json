@@ -1,0 +1,22 @@
+{
+  "taskId": "task-0001",
+  "model": "claude-opus-5-5",
+  "effort": "high",
+  "agentConfigVersion": "3",
+  "agentConfigHash": "0123456789abcdef",
+  "totalTokens": 123456,
+  "inputTokens": 1000,
+  "outputTokens": 2456,
+  "cacheWriteTokens": 20000,
+  "cacheReadTokens": 100000,
+  "costUsd": 1.23,
+  "priceTableVersion": "1",
+  "stepsCount": 17,
+  "commitSha": "73443b0",
+  "patch": "diff --git a/GLOSSARY.md b/GLOSSARY.md\n+Café ✓ 日本語\n",
+  "verification": "pending",
+  "testCommand": "pytest tests/offline",
+  "startedAt": "2024-01-15T09:59:00.000Z",
+  "completedAt": "2024-01-15T10:30:45.500Z",
+  "durationMs": 1905500
+}

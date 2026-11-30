@@ -2,6 +2,7 @@
 
 - Status: Proposed
 - Date: 2026-11-10
+- Amended by: ADR 0002 (decisions 5 and 6: session telemetry gains `session` and `tool_call` lines and owner labels)
 
 ADR numbers here are local to gantry-lakehouse. ADRs in the factory repo are cited as "gantry ADR NNNN". Terms in bold on first use are defined in `GLOSSARY.md`.
 

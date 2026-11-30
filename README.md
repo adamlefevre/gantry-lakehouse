@@ -133,7 +133,7 @@ The Makefile uses bash, so on Windows run it from Git Bash.
 | `make modal-deploy` | Deploy the daily cron to Modal |
 | `make demo-init` | Create `gantry-demo` and apply the open CORS policy |
 | `make demo-ingest` | Load the taxi sample into `gantry-demo` with the demo token |
-| `make cors` | Apply the open CORS policy to `R2_BUCKET_NAME`. Intended for the demo bucket only |
+| `make cors` | Apply the open CORS policy to `R2_BUCKET_NAME`. Refuses any bucket but `gantry-demo` |
 | `make clean` | ⚠️ Delete the bucket |
 
 ## Repository layout

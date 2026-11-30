@@ -94,7 +94,7 @@ discover_small_files ──► pack_batches ──► compact_partition_batch
 - Scope is `data/`, `.parquet` only. The `telemetry/` landing zone and the `lake/` tables are never touched.
 - The source files are deleted only after the row count of the new file matches theirs.
 
-`jobs/scheduled_compaction.py` runs on Modal every day at **02:00 UTC** (2 CPU, 4 GB, 15-minute timeout). It reads credentials from the Modal secret `r2-credentials`. It first rebuilds the `lake/` tables, then runs the same compaction loop. A failed table build is reported in the result (`table_rows`, `table_errors`) and does not stop compaction.
+`jobs/scheduled_compaction.py` runs on Modal every day at **02:00 UTC** (2 CPU, 4 GB, 15-minute timeout). It reads credentials from the Modal secret `r2-credentials`. It first rebuilds the `lake/` tables, then runs the same compaction loop. A failed table build is reported in the result (`table_rows`, `table_errors`), printed to the Modal logs, and does not stop compaction.
 
 ## Testing
 

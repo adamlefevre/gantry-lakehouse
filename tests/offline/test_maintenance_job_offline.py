@@ -126,7 +126,9 @@ def test_job_builds_table_then_compacts_without_touching_landing_zone(s3, con, j
     assert TASK_TELEMETRY_TABLE in objects(s3, "lake/")
 
 
-def test_failed_table_build_is_reported_and_does_not_stop_compaction(s3, con, job, monkeypatch):
+def test_failed_table_build_is_reported_and_does_not_stop_compaction(
+    s3, con, job, monkeypatch, capsys
+):
     def broken_builds(_con, _root):
         def boom():
             raise RuntimeError("simulated loader failure")
@@ -145,3 +147,45 @@ def test_failed_table_build_is_reported_and_does_not_stop_compaction(s3, con, jo
     assert result["files_compacted"] >= 2
     remaining = list(objects(s3, part))
     assert len(remaining) == 1 and "compacted-" in remaining[0]
+    assert (
+        "Table build failed: task_telemetry: RuntimeError: simulated loader failure"
+        in capsys.readouterr().err
+    )
+
+
+def test_table_error_is_logged_even_when_compaction_then_fails(job, monkeypatch, capsys):
+    def broken_builds(_con, _root):
+        def boom():
+            raise RuntimeError("simulated loader failure")
+
+        return {"task_telemetry": boom}
+
+    def broken_discovery(_s3_client):
+        raise RuntimeError("simulated compaction failure")
+
+    monkeypatch.setattr(load_tables, "table_builds", broken_builds)
+    monkeypatch.setattr(compact, "discover_small_files", broken_discovery)
+
+    with pytest.raises(RuntimeError, match="simulated compaction failure"):
+        job.local()
+
+    assert "Table build failed: task_telemetry" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize(
+    "bucket, demo_env",
+    [("gantry-demo", None), ("gantry-demo", "other-demo"), ("other-demo", "other-demo")],
+)
+def test_main_refuses_the_demo_bucket(bucket, demo_env, monkeypatch, capsys):
+    def must_not_connect():
+        raise AssertionError("connected despite targeting the demo bucket")
+
+    monkeypatch.setattr(compact, "BUCKET_NAME", bucket)
+    monkeypatch.setattr(compact, "init_duckdb", must_not_connect)
+    if demo_env is None:
+        monkeypatch.delenv("DEMO_BUCKET_NAME", raising=False)
+    else:
+        monkeypatch.setenv("DEMO_BUCKET_NAME", demo_env)
+
+    assert load_tables.main() == 1
+    assert "public demo bucket" in capsys.readouterr().err

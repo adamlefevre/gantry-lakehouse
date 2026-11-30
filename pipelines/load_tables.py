@@ -132,6 +132,8 @@ def build_task_telemetry(
 # compaction scans.
 TASK_TELEMETRY_LANDING_ZONE = "telemetry"
 TASK_TELEMETRY_TABLE = "lake/task_telemetry.parquet"
+# The public bucket. `main()` also refuses whatever `DEMO_BUCKET_NAME` names.
+DEFAULT_DEMO_BUCKET_NAME = "gantry-demo"
 
 
 def table_builds(
@@ -176,6 +178,12 @@ def main() -> int:
 
     if not BUCKET_NAME:
         print("R2_BUCKET_NAME is not set", file=sys.stderr)
+        return 1
+    if BUCKET_NAME in (DEFAULT_DEMO_BUCKET_NAME, os.environ.get("DEMO_BUCKET_NAME")):
+        print(
+            f"Refusing to build lake/ tables in the public demo bucket {BUCKET_NAME}",
+            file=sys.stderr,
+        )
         return 1
     root = f"r2://{BUCKET_NAME}"
     rows, errors = rebuild_tables(table_builds(init_duckdb(), root))

@@ -1,3 +1,5 @@
+import sys
+
 import modal
 
 image = (
@@ -39,6 +41,9 @@ def run_daily_compaction():
 
     # Step 1: rebuild the lake tables. A failed build is reported, never fatal to compaction.
     table_rows, table_errors = rebuild_tables(table_builds(con, f"r2://{BUCKET_NAME}"))
+    # Logged now: scheduled runs discard the result, and a compaction error would lose it.
+    for name, error in table_errors.items():
+        print(f"Table build failed: {name}: {error}", file=sys.stderr, flush=True)
 
     # Step 2: compaction (keep in sync with compact.main()).
     partitioned_files = discover_small_files(s3_client)

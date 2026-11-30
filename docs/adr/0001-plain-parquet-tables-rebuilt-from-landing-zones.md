@@ -12,7 +12,7 @@ The lake today is Hive-partitioned Parquet in R2 with no catalog. A table is wha
 Two sources need to become queryable tables, and neither is in the lake yet:
 
 1. **Task telemetry.** The factory writes one JSON object per Task to `telemetry/year=YYYY/month=MM/<taskId>.json` (telemetry contract v1, `docs/telemetry.md` in the gantry repo). Nothing reads it. A re-run overwrites the object, except when it finishes in a later month, which leaves two objects with the same `taskId`.
-2. **Session telemetry.** Claude Code keeps one JSONL file per session on the owner's laptop. It holds token usage per model response, alongside prompts, code and tool output. Claude Code prunes old files, and nothing uploads them.
+2. **Session telemetry.** Claude Code keeps one JSONL file per session on the owner's laptop. It holds token usage per Response, alongside prompts, code and tool output. Claude Code prunes old files, and nothing uploads them.
 
 Both are small (tens of records a day) and both change after first write: a Task can be re-run, and a session file grows when it is resumed.
 

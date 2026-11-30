@@ -12,7 +12,7 @@ The landing zone becomes the only long-term copy once Claude Code prunes local f
   - Year and month are UTC, from the earliest timestamp on any response line of the session, subagent files included. Lines are not in timestamp order, so the first line can't be used.
   - If the session already has a version under any month, later versions go under that same month.
 - Writer: the session sync (`make sync-sessions`), run on the owner's laptop. It reads every month for the session ID, and writes a new version only if the extracted bytes differ from the newest version's.
-- Versions are never overwritten or deleted.
+- Versions are never overwritten. The sync and the loader never delete them. Only the owner may delete a version, and only to remove data this contract forbids. Readers must tolerate a missing version.
 - A session with no Responses produces no object.
 
 ## Object format

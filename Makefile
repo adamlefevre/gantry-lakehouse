@@ -5,7 +5,10 @@ export
 # Public demo bucket (open CORS, NYC Taxi sample only). Keep telemetry out of it.
 DEMO_BUCKET_NAME ?= gantry-demo
 
-.PHONY: help init-bucket cors ingest compact test test-offline modal-test modal-deploy clean demo-init demo-ingest
+# Session telemetry sync (docs/session-telemetry.md). SYNC_ARGS can pass --source or --labels.
+SESSION_DRY_RUN_DIR ?= .session-telemetry-dry-run
+
+.PHONY: help init-bucket cors ingest compact test test-offline modal-test modal-deploy clean demo-init demo-ingest sync-sessions sync-sessions-dry
 
 help:
 	@echo "gantry-lakehouse commands:"
@@ -20,6 +23,8 @@ help:
 	@echo "  make clean        - Delete the R2 bucket"
 	@echo "  make demo-init    - Create the public demo bucket and apply open CORS"
 	@echo "  make demo-ingest  - Ingest the NYC Taxi sample into the demo bucket"
+	@echo "  make sync-sessions     - Upload session telemetry (metadata only) from this laptop to the private bucket"
+	@echo "  make sync-sessions-dry - Write the session telemetry objects to $(SESSION_DRY_RUN_DIR)/ and upload nothing"
 
 init-bucket:
 	@echo "==> Creating R2 bucket: $(R2_BUCKET_NAME)..."
@@ -65,3 +70,12 @@ demo-init:
 # Uses the demo-only token (DEMO_R2_*) so the factory's keys never touch the public bucket.
 demo-ingest:
 	$(MAKE) ingest R2_BUCKET_NAME=$(DEMO_BUCKET_NAME) R2_ACCESS_KEY_ID=$(DEMO_R2_ACCESS_KEY_ID) R2_SECRET_ACCESS_KEY=$(DEMO_R2_SECRET_ACCESS_KEY)
+
+# Runs on the owner's laptop: reads ~/.claude/projects, uploads metadata only (ADR 0002).
+sync-sessions:
+	@echo "==> Syncing session telemetry to r2://$(R2_BUCKET_NAME)/session-telemetry/..."
+	python -m pipelines.sync_sessions $(SYNC_ARGS)
+
+sync-sessions-dry:
+	rm -rf $(SESSION_DRY_RUN_DIR)
+	python -m pipelines.sync_sessions --dry-run $(SESSION_DRY_RUN_DIR) $(SYNC_ARGS)

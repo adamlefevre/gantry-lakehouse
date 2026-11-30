@@ -306,6 +306,18 @@ def test_resumed_session_keeps_the_key_of_its_earliest_response(tmp_path):
     assert (s["started_at"], s["ended_at"]) == ("2026-11-30T23:59:59.000Z", "2026-12-02T10:00:00.000Z")
 
 
+def test_two_files_with_one_session_id_keep_distinct_seq(tmp_path):
+    root = tmp_path / "projects"
+    write_jsonl(root / "a" / f"{SID}.jsonl", [
+        assistant("msg_1", "2026-11-10T09:00:00.000Z", [tool_use("tu_1", "Read", {"file_path": "x"})])])
+    write_jsonl(root / "b" / f"{SID}.jsonl", [
+        assistant("msg_2", "2026-11-10T10:00:00.000Z", [tool_use("tu_2", "Glob", {"pattern": "*"})])])
+    out, keys = run(root, tmp_path)
+    assert keys == [f"year=2026/month=11/{SID}.jsonl"]
+    calls = by_kind(read_object(out, keys[0]), "tool_call")
+    assert [(c["seq"], c["tool"]) for c in calls] == [(0, "Read"), (1, "Glob")]
+
+
 def test_session_without_responses_produces_no_object(tmp_path):
     root = tmp_path / "projects"
     write_jsonl(root / "p" / f"{SID}.jsonl", [

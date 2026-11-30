@@ -242,12 +242,17 @@ def _build_session(session_id: str, scans: List[_FileScan],
     responses: List[dict] = []
     tool_calls: List[dict] = []
     files_read, files_modified = set(), set()
+    # `seq` runs per agent across files (in path order), so two files that carry the same
+    # session and agent never produce colliding sequence numbers.
+    next_seq: Dict[Optional[str], int] = {}
 
     for scan in scans:
         agent_id = scan.agent_id if scan.is_subagent else None
         for r in scan.responses.values():
             responses.append({"agent_id": agent_id, **r})
-        for seq, call in enumerate(scan.calls):
+        for call in scan.calls:
+            seq = next_seq.get(agent_id, 0)
+            next_seq[agent_id] = seq + 1
             tool = _tool_name(call["raw_name"])
             result = scan.results.get(call["use_id"])
             tool_calls.append({

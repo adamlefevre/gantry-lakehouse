@@ -27,6 +27,7 @@ flowchart LR
         subgraph priv["gantry (private)"]
             data[data/year=…/month=…/<br/>*.parquet]
             tel[telemetry/year=…/month=…/<br/>taskId.json]
+            lake[lake/<br/>task_telemetry.parquet]
         end
         subgraph demo["gantry-demo (public, CORS)"]
             demodata[data/year=2024/month=01/<br/>yellow_trips.parquet]
@@ -36,6 +37,7 @@ flowchart LR
     subgraph compute[Compute]
         ingest[pipelines/ingest.py<br/>DuckDB COPY]
         compact[pipelines/compact.py<br/>bin-pack + rewrite]
+        loader[pipelines/load_tables.py<br/>full rebuild]
         modal[Modal cron<br/>02:00 UTC daily]
         ci[GitHub Actions<br/>integration test]
     end
@@ -45,7 +47,9 @@ flowchart LR
     taxi --> ingest --> data
     ingest -. make demo-ingest .-> demodata
     factory --> tel
-    modal --> compact
+    tel -. read only .-> loader --> lake
+    modal -->|1| loader
+    modal -->|2| compact
     compact <--> data
     ci -->|data/test_runs/run_uuid| data
     demodata -. range GETs .-> browser
@@ -90,7 +94,7 @@ discover_small_files ──► pack_batches ──► compact_partition_batch
 - Scope is `data/`, `.parquet` only. The `telemetry/` landing zone and the `lake/` tables are never touched.
 - The source files are deleted only after the row count of the new file matches theirs.
 
-`jobs/scheduled_compaction.py` runs the same loop on Modal every day at **02:00 UTC** (2 CPU, 4 GB, 15-minute timeout). It reads credentials from the Modal secret `r2-credentials`.
+`jobs/scheduled_compaction.py` runs on Modal every day at **02:00 UTC** (2 CPU, 4 GB, 15-minute timeout). It reads credentials from the Modal secret `r2-credentials`. It first rebuilds the `lake/` tables, then runs the same compaction loop. A failed table build is reported in the result (`table_rows`, `table_errors`) and does not stop compaction.
 
 ## Testing
 
@@ -127,9 +131,10 @@ The Makefile uses bash, so on Windows run it from Git Bash.
 | `make init-bucket` | Create `R2_BUCKET_NAME` with wrangler |
 | `make ingest` | Stream 500k NYC Taxi rows from the public source into R2 |
 | `make compact` | Run compaction locally. ⚠️ **Deletes** the source files it compacts |
+| `make load-tables` | Rebuild the `lake/` tables (task telemetry) in the private bucket and print row counts |
 | `make test-offline` | Run the offline tests (loader + compaction), no credentials |
 | `make test` | Run the R2 integration test |
-| `make modal-test` | Run the compaction job once on Modal against the real bucket |
+| `make modal-test` | Run the nightly job (tables, then compaction) once on Modal against the real bucket |
 | `make modal-deploy` | Deploy the daily cron to Modal |
 | `make demo-init` | Create `gantry-demo` and apply the open CORS policy |
 | `make demo-ingest` | Load the taxi sample into `gantry-demo` with the demo token |
@@ -161,7 +166,7 @@ gantry-lakehouse/
 ## Gantry integration
 
 - **Task telemetry:** the Gantry control plane writes one JSON record per task to the `telemetry/` landing zone in the private bucket, at `telemetry/year=YYYY/month=MM/<taskId>.json`. The record shape is a contract owned by the factory repo (`docs/telemetry.md` there). This repo never rewrites or deletes it.
-- **Task telemetry table:** `pipelines/load_tables.py` (`build_task_telemetry`) rebuilds `lake/task_telemetry.parquet` in full from the landing zone (ADR 0001): one row per task with the latest `completed_at` winning, `patch` replaced by `patch_bytes`. It takes plain path or URL strings, so it runs against a local directory as well as R2.
+- **Task telemetry table:** `pipelines/load_tables.py` (`build_task_telemetry`) rebuilds `lake/task_telemetry.parquet` in full from the landing zone (ADR 0001): one row per task with the latest `completed_at` winning, `patch` replaced by `patch_bytes`. It takes plain path or URL strings, so it runs against a local directory as well as R2. `make load-tables` runs it against the private bucket, and the nightly Modal job runs it before compaction.
 - **Target repo:** issues here labelled `ready-for-agent` are picked up by the factory. `.gantry.yml` runs the offline tests, which need no credentials, so factory runs here open regular PRs.
 
 ## Roadmap

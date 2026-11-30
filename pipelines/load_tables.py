@@ -3,11 +3,15 @@
 Each table is one Parquet file, rebuilt in full from its landing zone and written with a single
 `COPY ... TO`, so on R2 the replacement is one atomic PUT. Locations are plain path or URL
 strings: a local directory works the same as `r2://<bucket>/telemetry`. The caller supplies the
-DuckDB connection (with the R2 secret when reading or writing R2). Nothing here reads
-environment variables, and nothing is ever written, rewritten or deleted in a landing zone.
+DuckDB connection (with the R2 secret when reading or writing R2). The library functions read
+no environment variables, and nothing is ever written, rewritten or deleted in a landing zone.
+
+`python -m pipelines.load_tables` (`make load-tables`) rebuilds every table in the configured
+private bucket; only that entrypoint reads the bucket config, through `pipelines.compact`.
 """
 import os
-from typing import Dict
+import sys
+from typing import Callable, Dict, Optional, Tuple
 
 import duckdb
 
@@ -122,3 +126,66 @@ def build_task_telemetry(
         ORDER BY completed_at, task_id
     """
     return _write_parquet(con, select_sql, output)
+
+
+# Locations relative to a bucket root. Tables live under `lake/`, outside the `data/` prefix
+# compaction scans.
+TASK_TELEMETRY_LANDING_ZONE = "telemetry"
+TASK_TELEMETRY_TABLE = "lake/task_telemetry.parquet"
+
+
+def table_builds(
+    con: duckdb.DuckDBPyConnection, root: str
+) -> Dict[str, Callable[[], int]]:
+    """Every lake table, keyed by name, as a zero-argument build returning the rows written.
+
+    `root` is the bucket root (`r2://<bucket>`) or a local directory. Add a table here and both
+    `make load-tables` and the nightly job rebuild it.
+    """
+    root = root.rstrip("/")
+    return {
+        "task_telemetry": lambda: build_task_telemetry(
+            con, f"{root}/{TASK_TELEMETRY_LANDING_ZONE}", f"{root}/{TASK_TELEMETRY_TABLE}"
+        ),
+    }
+
+
+def rebuild_tables(
+    builds: Dict[str, Callable[[], int]]
+) -> Tuple[Dict[str, Optional[int]], Dict[str, str]]:
+    """Run each build in turn, isolating failures.
+
+    Returns `(rows, errors)`: `rows` has every table, with `None` for one that failed, and
+    `errors` maps each failed table to its error message. A failed build never stops the
+    builds after it, nor whatever the caller runs next (the nightly compaction).
+    """
+    rows: Dict[str, Optional[int]] = {}
+    errors: Dict[str, str] = {}
+    for name, build in builds.items():
+        try:
+            rows[name] = build()
+        except Exception as exc:  # noqa: BLE001 - reported to the caller, not swallowed
+            rows[name] = None
+            errors[name] = f"{type(exc).__name__}: {exc}"
+    return rows, errors
+
+
+def main() -> int:
+    """Rebuild every lake table in the configured private bucket (`R2_BUCKET_NAME`)."""
+    from pipelines.compact import BUCKET_NAME, init_duckdb
+
+    if not BUCKET_NAME:
+        print("R2_BUCKET_NAME is not set", file=sys.stderr)
+        return 1
+    root = f"r2://{BUCKET_NAME}"
+    rows, errors = rebuild_tables(table_builds(init_duckdb(), root))
+    for name, count in rows.items():
+        if name in errors:
+            print(f"{name}: FAILED: {errors[name]}", file=sys.stderr)
+        else:
+            print(f"{name}: {count} rows")
+    return 1 if errors else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

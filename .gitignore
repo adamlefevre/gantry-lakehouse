@@ -60,3 +60,6 @@ Thumbs.db
 
 # Wrangler local secrets
 .dev.vars
+
+# Session telemetry dry-run output (make sync-sessions-dry)
+.session-telemetry-dry-run/

@@ -1,3 +1,5 @@
+import sys
+
 import modal
 
 image = (
@@ -30,11 +32,20 @@ def run_daily_compaction():
         pack_batches,
         compact_partition_batch,
         TARGET_BATCH_BYTES,
+        BUCKET_NAME,
     )
+    from pipelines.load_tables import rebuild_tables, table_builds
 
     s3_client = get_s3_client()
     con = init_duckdb()
 
+    # Step 1: rebuild the lake tables. A failed build is reported, never fatal to compaction.
+    table_rows, table_errors = rebuild_tables(table_builds(con, f"r2://{BUCKET_NAME}"))
+    # Logged now: scheduled runs discard the result, and a compaction error would lose it.
+    for name, error in table_errors.items():
+        print(f"Table build failed: {name}: {error}", file=sys.stderr, flush=True)
+
+    # Step 2: compaction (keep in sync with compact.main()).
     partitioned_files = discover_small_files(s3_client)
     processed, files_compacted = 0, 0
     for partition_dir, files in partitioned_files.items():
@@ -44,7 +55,13 @@ def run_daily_compaction():
             files_compacted += len(batch)
         processed += 1
 
-    return {"status": "success", "processed_partitions": processed, "files_compacted": files_compacted}
+    return {
+        "status": "partial" if table_errors else "success",
+        "table_rows": table_rows,
+        "table_errors": table_errors,
+        "processed_partitions": processed,
+        "files_compacted": files_compacted,
+    }
 
 @app.local_entrypoint()
 def main():

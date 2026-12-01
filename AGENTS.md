@@ -4,11 +4,11 @@
 An open-source, serverless lakehouse reference implementation:
 1. **Storage Layer:** Cloudflare R2 (S3-compatible via DuckDB `httpfs`). Zero egress, snappy Parquet files.
 2. **Compute:** DuckDB querying Hive-partitioned Parquet directly over S3 range requests. (No catalog yet; DuckLake is a possible future addition.)
-3. **Scheduled Maintenance:** Serverless containerized compaction and cleanup running on **Modal** (daily cron, zero idle cost).
+3. **Scheduled Maintenance:** Serverless containerized maintenance running on **Modal** (daily cron, zero idle cost). First step: rebuild the `lake/` tables (a failed table build is reported in the job result and does not stop the run). Second step: compaction of `data/`.
 4. **CI/CD:** GitHub Actions running PyTest integration tests against ephemeral test namespaces (`data/test_runs/run_<uuid>`).
 5. **Factory analytics store:** the [Gantry](https://github.com/adamlefevre/gantry) software factory writes task telemetry into this bucket under `telemetry/`, the task telemetry **landing zone**. The record shape and path layout are a contract owned by the factory repo (`docs/telemetry.md` there). This repo is also the factory's first target repo (see `.gantry.yml`).
    **Session telemetry** from the owner's own Claude Code sessions lands under `session-telemetry/`, uploaded from the laptop by `make sync-sessions`. It is metadata only (tokens, tool order, exit codes, files-touched counts, owner labels); prompts, code and tool output never leave the laptop. This repo owns that contract: `docs/session-telemetry.md` (ADR 0001, ADR 0002).
-6. **Lake tables (ADR 0001):** a loader rebuilds each table in full from its landing zone as a single Parquet file under `lake/`, replaced whole on each build. `lake/task_telemetry.parquet` is built from `telemetry/` by `pipelines/load_tables.py`. Landing zones are read-only to this repo; `lake/` is owned by the loader. Vocabulary is in `GLOSSARY.md`: say "task telemetry" or "session telemetry", never "telemetry" unqualified.
+6. **Lake tables (ADR 0001):** a loader rebuilds each table in full from its landing zone as a single Parquet file under `lake/`, replaced whole on each build. `lake/task_telemetry.parquet` is built from `telemetry/` by `pipelines/load_tables.py`, by hand with `make load-tables` and nightly by the Modal job. Landing zones are read-only to this repo; `lake/` is owned by the loader. Vocabulary is in `GLOSSARY.md`: say "task telemetry" or "session telemetry", never "telemetry" unqualified.
 7. **Public demo bucket:** `gantry-demo` holds only the NYC Taxi sample, with open CORS so a browser DuckDB-Wasm UI can read it. The main `gantry` bucket stays private. Each bucket has its own bucket-scoped API token.
 
 ## Repository Layout
@@ -21,9 +21,9 @@ gantry-lakehouse/
 │   ├── session_extract.py         # Local Claude Code session files -> session telemetry landing objects (pure, offline)
 │   └── sync_sessions.py           # make sync-sessions: extract, then upload to session-telemetry/
 ├── jobs/
-│   └── scheduled_compaction.py    # Modal cron app for automated daily maintenance
+│   └── scheduled_compaction.py    # Modal cron app: rebuild lake/ tables, then compaction
 ├── tests/
-│   ├── offline/                   # No credentials, no network: loader on local dirs, session extraction on synthetic files, compaction and sync on moto (PR check, `make test-offline`)
+│   ├── offline/                   # No credentials, no network: loader on local dirs, session extraction on synthetic files, compaction, the nightly job and sync on moto (PR check, `make test-offline`)
 │   └── live/                      # Ephemeral R2 integration test (approval-gated in CI)
 ├── docs/
 │   ├── adr/                       # Architecture decisions (0001: lake tables from landing zones; 0002: session telemetry widened)

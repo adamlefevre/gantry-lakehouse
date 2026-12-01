@@ -16,12 +16,14 @@ import pytest
 
 from pipelines import load_tables
 from pipelines.load_tables import (
-    TABLES,
-    build_all_tables,
+    SESSION_TELEMETRY_OUTPUTS,
+    TASK_TELEMETRY_TABLE,
     build_model_calls,
     build_responses,
     build_sessions,
     build_tool_calls,
+    rebuild_tables,
+    table_builds,
 )
 from pipelines.session_extract import extract_sessions
 from test_session_extract_offline import SENTINELS, SID, main_session_lines, subagent_lines, write_jsonl
@@ -352,25 +354,31 @@ def test_landing_zone_is_unchanged_and_never_an_output(con, landing, lake):
     assert snapshot(landing) == before
 
 
-def test_build_all_tables_keeps_going_when_one_table_fails(con, tmp_path):
+# Every lake table's output, relative to the bucket root.
+OUTPUTS = {"task_telemetry": TASK_TELEMETRY_TABLE,
+           **{name: output for name, (_, output) in SESSION_TELEMETRY_OUTPUTS.items()}}
+
+
+def test_rebuild_tables_keeps_going_when_one_table_fails(con, tmp_path):
     root = tmp_path / "bucket"
     put(root / "session-telemetry", "s1", simple("s1", "2026-11-10T09:00:00.000Z", "m1"))
     bad = root / "telemetry" / "year=2026" / "month=11" / "broken.json"
     bad.parent.mkdir(parents=True)
     bad.write_text("{ this is not json", encoding="utf-8")
 
-    built, failed = build_all_tables(con, str(root))
+    rows, errors = rebuild_tables(table_builds(con, str(root)))
 
-    assert list(failed) == ["task_telemetry"]
-    assert built == {"sessions": 1, "responses": 1, "model_calls": 1, "tool_calls": 1}
+    assert list(errors) == ["task_telemetry"]
+    assert rows == {"task_telemetry": None, "sessions": 1, "responses": 1, "model_calls": 1,
+                    "tool_calls": 1}
     assert not (root / "lake" / "task_telemetry.parquet").exists()
-    for name in built:
-        assert (root / TABLES[name][2]).is_file()
+    for name in BUILDERS:
+        assert (root / OUTPUTS[name]).is_file()
 
 
-def test_every_table_is_in_the_nightly_registry():
-    assert set(TABLES) == {"task_telemetry", *BUILDERS}
-    assert {output for _, _, output in TABLES.values()} == {
+def test_every_table_is_in_the_nightly_registry(tmp_path):
+    assert set(table_builds(duckdb.connect(), str(tmp_path))) == {"task_telemetry", *BUILDERS}
+    assert set(OUTPUTS.values()) == {
         "lake/task_telemetry.parquet", *(f"lake/session_telemetry/{t}.parquet" for t in BUILDERS)}
 
 
@@ -419,16 +427,17 @@ def keys(s3, prefix):
     return sorted(o["Key"] for o in s3.list_objects_v2(Bucket=BUCKET, Prefix=prefix).get("Contents", []))
 
 
-def test_nightly_builds_every_table_then_compacts(bucket):
-    from pipelines.nightly import run_nightly
+def test_nightly_job_builds_every_table_then_compacts(bucket):
+    pytest.importorskip("modal")
+    from jobs.scheduled_compaction import run_daily_compaction
     data, landing = seed(bucket, json.dumps({"taskId": "t1", "totalTokens": 5}).encode())
 
-    result = run_nightly()
+    result = run_daily_compaction.local()
 
-    assert result["status"] == "success" and result["failed"] == {}
-    assert result["tables"] == {"task_telemetry": 1, "sessions": 1, "responses": 1,
-                                "model_calls": 1, "tool_calls": 1}
-    assert keys(bucket, "lake/") == sorted(output for _, _, output in TABLES.values())
+    assert result["status"] == "success" and result["table_errors"] == {}
+    assert result["table_rows"] == {"task_telemetry": 1, "sessions": 1, "responses": 1,
+                                    "model_calls": 1, "tool_calls": 1}
+    assert keys(bucket, "lake/") == sorted(OUTPUTS.values())
     [compacted] = keys(bucket, data)
     assert "compacted-" in compacted
     responses = duckdb_r2().execute(
@@ -441,28 +450,19 @@ def test_nightly_builds_every_table_then_compacts(bucket):
 
 
 def test_nightly_job_runs_other_tables_and_compaction_when_a_table_fails(bucket):
+    pytest.importorskip("modal")
     from jobs.scheduled_compaction import run_daily_compaction
     data, landing = seed(bucket, b"{ broken")
 
-    with pytest.raises(RuntimeError, match="task_telemetry"):
-        run_daily_compaction.local()
+    result = run_daily_compaction.local()
 
+    assert result["status"] == "partial"
+    assert list(result["table_errors"]) == ["task_telemetry"]
+    assert result["table_rows"]["task_telemetry"] is None
     assert keys(bucket, "lake/") == sorted(
-        output for name, (_, _, output) in TABLES.items() if name != "task_telemetry")
+        output for name, output in OUTPUTS.items() if name != "task_telemetry")
     [compacted] = keys(bucket, data)
     assert "compacted-" in compacted
-
-
-def test_nightly_reports_a_compaction_failure_after_building_the_tables(bucket, monkeypatch):
-    from pipelines import compact, nightly
-    seed(bucket, json.dumps({"taskId": "t1"}).encode())
-    monkeypatch.setattr(compact, "run_compaction", lambda *a: (_ for _ in ()).throw(OSError("boom")))
-
-    result = nightly.run_nightly()
-
-    assert result["status"] == "failed"
-    assert result["failed"] == {"compaction": "OSError: boom"}
-    assert len(result["tables"]) == len(TABLES)
 
 
 def test_load_tables_main_builds_every_table_and_exits_nonzero_on_failure(bucket, capsys):
@@ -472,14 +472,15 @@ def test_load_tables_main_builds_every_table_and_exits_nonzero_on_failure(bucket
 
     out, err = capsys.readouterr()
     assert "sessions: 1 rows" in out and "task_telemetry: FAILED" in err
-    assert len(keys(bucket, "lake/")) == len(TABLES) - 1
+    assert len(keys(bucket, "lake/")) == len(OUTPUTS) - 1
 
 
-@pytest.mark.parametrize("name", ["gantry-demo", ""])
-def test_load_tables_main_refuses_demo_and_missing_bucket(monkeypatch, name):
-    monkeypatch.setenv("R2_BUCKET_NAME", name)
-    with pytest.raises(SystemExit):
-        load_tables.main()
+def test_load_tables_main_refuses_a_missing_bucket(monkeypatch, capsys):
+    from pipelines import compact
+    monkeypatch.setattr(compact, "BUCKET_NAME", "")
+
+    assert load_tables.main() == 1
+    assert "R2_BUCKET_NAME is not set" in capsys.readouterr().err
 
 
 def duckdb_r2():

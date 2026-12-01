@@ -1,15 +1,15 @@
 """Rebuild lake tables from landing zones (ADR 0001, ADR 0002).
 
-    python -m pipelines.load_tables      # make load-tables: rebuild every table in R2_BUCKET_NAME
-
 Each table is one Parquet file, rebuilt in full from its landing zone and written with a single
 `COPY ... TO`, so on R2 the replacement is one atomic PUT. Locations are plain path or URL
 strings: a local directory works the same as `r2://<bucket>/telemetry`. The caller supplies the
-DuckDB connection (with the R2 secret when reading or writing R2). Nothing here reads
-environment variables except `main()`, and nothing is ever written, rewritten or deleted in a
-landing zone.
+DuckDB connection (with the R2 secret when reading or writing R2). The library functions read
+no environment variables, and nothing is ever written, rewritten or deleted in a landing zone.
 
-Tables (`TABLES`), relative to the bucket root:
+`python -m pipelines.load_tables` (`make load-tables`) rebuilds every table in the configured
+private bucket; only that entrypoint reads the bucket config, through `pipelines.compact`.
+
+Tables (`table_builds`), relative to the bucket root:
 - `lake/task_telemetry.parquet` from `telemetry/`: one row per Task.
 - `lake/session_telemetry/{sessions,responses,model_calls,tool_calls}.parquet` from
   `session-telemetry/`: one row per `session`, `response`, `model_call` and `tool_call` line of
@@ -18,8 +18,7 @@ Tables (`TABLES`), relative to the bucket root:
 import os
 import re
 import sys
-import traceback
-from typing import Callable, Dict, List, Tuple
+from typing import Callable, Dict, List, Optional, Tuple
 
 import duckdb
 
@@ -378,62 +377,86 @@ def build_tool_calls(con: duckdb.DuckDBPyConnection, landing_zone: str, output: 
 
 # --- All tables --------------------------------------------------------------------------------
 
-Builder = Callable[[duckdb.DuckDBPyConnection, str, str], int]
-
-# Table name -> (builder, landing zone, output), both relative to the bucket root.
-TABLES: Dict[str, Tuple[Builder, str, str]] = {
-    "task_telemetry": (build_task_telemetry, "telemetry", "lake/task_telemetry.parquet"),
-    "sessions": (build_sessions, "session-telemetry", "lake/session_telemetry/sessions.parquet"),
-    "responses": (build_responses, "session-telemetry", "lake/session_telemetry/responses.parquet"),
-    "model_calls": (build_model_calls, "session-telemetry",
-                    "lake/session_telemetry/model_calls.parquet"),
-    "tool_calls": (build_tool_calls, "session-telemetry",
-                   "lake/session_telemetry/tool_calls.parquet"),
+# Locations relative to a bucket root. Tables live under `lake/`, outside the `data/` prefix
+# compaction scans.
+TASK_TELEMETRY_LANDING_ZONE = "telemetry"
+TASK_TELEMETRY_TABLE = "lake/task_telemetry.parquet"
+SESSION_TELEMETRY_LANDING_ZONE = "session-telemetry"
+# Table name -> (builder, output), one per session telemetry line kind.
+SESSION_TELEMETRY_OUTPUTS: Dict[str, Tuple[Callable[..., int], str]] = {
+    "sessions": (build_sessions, "lake/session_telemetry/sessions.parquet"),
+    "responses": (build_responses, "lake/session_telemetry/responses.parquet"),
+    "model_calls": (build_model_calls, "lake/session_telemetry/model_calls.parquet"),
+    "tool_calls": (build_tool_calls, "lake/session_telemetry/tool_calls.parquet"),
 }
+# The public bucket. `main()` also refuses whatever `DEMO_BUCKET_NAME` names.
+DEFAULT_DEMO_BUCKET_NAME = "gantry-demo"
 
 
-def build_all_tables(
+def table_builds(
     con: duckdb.DuckDBPyConnection, root: str
-) -> Tuple[Dict[str, int], Dict[str, str]]:
-    """Rebuild every table in `TABLES` under `root` (`r2://<bucket>` or a local directory).
+) -> Dict[str, Callable[[], int]]:
+    """Every lake table, keyed by name, as a zero-argument build returning the rows written.
 
-    Returns (rows written per built table, error per failed table). A failing table is reported
-    on stderr and doesn't stop the others; its previous file, if any, is left in place.
+    `root` is the bucket root (`r2://<bucket>`) or a local directory. Add a table here and both
+    `make load-tables` and the nightly job rebuild it.
     """
     root = root.rstrip("/")
-    rows: Dict[str, int] = {}
-    failed: Dict[str, str] = {}
-    for name, (builder, landing_zone, output) in TABLES.items():
+    builds: Dict[str, Callable[[], int]] = {
+        "task_telemetry": lambda: build_task_telemetry(
+            con, f"{root}/{TASK_TELEMETRY_LANDING_ZONE}", f"{root}/{TASK_TELEMETRY_TABLE}"
+        ),
+    }
+    for name, (builder, output) in SESSION_TELEMETRY_OUTPUTS.items():
+        builds[name] = (
+            lambda builder=builder, output=output: builder(
+                con, f"{root}/{SESSION_TELEMETRY_LANDING_ZONE}", f"{root}/{output}"
+            )
+        )
+    return builds
+
+
+def rebuild_tables(
+    builds: Dict[str, Callable[[], int]]
+) -> Tuple[Dict[str, Optional[int]], Dict[str, str]]:
+    """Run each build in turn, isolating failures.
+
+    Returns `(rows, errors)`: `rows` has every table, with `None` for one that failed, and
+    `errors` maps each failed table to its error message. A failed build never stops the
+    builds after it, nor whatever the caller runs next (the nightly compaction).
+    """
+    rows: Dict[str, Optional[int]] = {}
+    errors: Dict[str, str] = {}
+    for name, build in builds.items():
         try:
-            rows[name] = builder(con, f"{root}/{landing_zone}", f"{root}/{output}")
-        except Exception as e:  # one table's failure must not stop the others
-            traceback.print_exc(file=sys.stderr)
-            failed[name] = f"{type(e).__name__}: {e}"
-    return rows, failed
-
-
-def check_bucket(bucket: str) -> None:
-    """Refuse a missing bucket name and the public demo bucket: `lake/` tables are private."""
-    demo = {"gantry-demo", os.environ.get("DEMO_BUCKET_NAME") or "gantry-demo"}
-    if not bucket:
-        raise SystemExit("R2_BUCKET_NAME is not set.")
-    if bucket in demo:
-        raise SystemExit(f"Refusing to write lake tables to the public demo bucket {bucket!r}.")
+            rows[name] = build()
+        except Exception as exc:  # noqa: BLE001 - reported to the caller, not swallowed
+            rows[name] = None
+            errors[name] = f"{type(exc).__name__}: {exc}"
+    return rows, errors
 
 
 def main() -> int:
-    """`make load-tables`: rebuild every table in `R2_BUCKET_NAME`. Exit 1 if any failed."""
-    bucket = os.environ.get("R2_BUCKET_NAME", "")
-    check_bucket(bucket)
-    # compact.py reads its env at import time, so import it only here.
-    from pipelines.compact import init_duckdb
+    """Rebuild every lake table in the configured private bucket (`R2_BUCKET_NAME`)."""
+    from pipelines.compact import BUCKET_NAME, init_duckdb
 
-    rows, failed = build_all_tables(init_duckdb(), f"r2://{bucket}")
+    if not BUCKET_NAME:
+        print("R2_BUCKET_NAME is not set", file=sys.stderr)
+        return 1
+    if BUCKET_NAME in (DEFAULT_DEMO_BUCKET_NAME, os.environ.get("DEMO_BUCKET_NAME")):
+        print(
+            f"Refusing to build lake/ tables in the public demo bucket {BUCKET_NAME}",
+            file=sys.stderr,
+        )
+        return 1
+    root = f"r2://{BUCKET_NAME}"
+    rows, errors = rebuild_tables(table_builds(init_duckdb(), root))
     for name, count in rows.items():
-        print(f"{name}: {count} rows")
-    for name, error in failed.items():
-        print(f"{name}: FAILED ({error})", file=sys.stderr)
-    return 1 if failed else 0
+        if name in errors:
+            print(f"{name}: FAILED: {errors[name]}", file=sys.stderr)
+        else:
+            print(f"{name}: {count} rows")
+    return 1 if errors else 0
 
 
 if __name__ == "__main__":

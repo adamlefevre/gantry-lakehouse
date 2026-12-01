@@ -1,3 +1,5 @@
+import sys
+
 import modal
 
 image = (
@@ -23,18 +25,43 @@ r2_secret = modal.Secret.from_name("r2-credentials")
     memory=4096
 )
 def run_daily_compaction():
-    """Nightly maintenance: rebuild every lake table, then compact `data/` (pipelines/nightly.py).
+    from pipelines.compact import (
+        get_s3_client,
+        init_duckdb,
+        discover_small_files,
+        pack_batches,
+        compact_partition_batch,
+        TARGET_BATCH_BYTES,
+        BUCKET_NAME,
+    )
+    from pipelines.load_tables import rebuild_tables, table_builds
 
-    Every step runs even if an earlier one fails. Any failure is raised at the end, so the run
-    shows as failed on Modal after the other tables and compaction have finished.
-    """
-    from pipelines.nightly import run_nightly
+    s3_client = get_s3_client()
+    con = init_duckdb()
 
-    result = run_nightly()
-    print(f"Nightly run: {result}")
-    if result["failed"]:
-        raise RuntimeError(f"Nightly run finished with failures: {result['failed']}")
-    return result
+    # Step 1: rebuild the lake tables. A failed build is reported, never fatal to compaction.
+    table_rows, table_errors = rebuild_tables(table_builds(con, f"r2://{BUCKET_NAME}"))
+    # Logged now: scheduled runs discard the result, and a compaction error would lose it.
+    for name, error in table_errors.items():
+        print(f"Table build failed: {name}: {error}", file=sys.stderr, flush=True)
+
+    # Step 2: compaction (keep in sync with compact.main()).
+    partitioned_files = discover_small_files(s3_client)
+    processed, files_compacted = 0, 0
+    for partition_dir, files in partitioned_files.items():
+        batches = pack_batches(files, TARGET_BATCH_BYTES)
+        for batch in batches:
+            compact_partition_batch(con, partition_dir, batch)
+            files_compacted += len(batch)
+        processed += 1
+
+    return {
+        "status": "partial" if table_errors else "success",
+        "table_rows": table_rows,
+        "table_errors": table_errors,
+        "processed_partitions": processed,
+        "files_compacted": files_compacted,
+    }
 
 @app.local_entrypoint()
 def main():

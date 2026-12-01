@@ -131,7 +131,7 @@ The Makefile uses bash, so on Windows run it from Git Bash.
 | `make init-bucket` | Create `R2_BUCKET_NAME` with wrangler |
 | `make ingest` | Stream 500k NYC Taxi rows from the public source into R2 |
 | `make compact` | Run compaction locally. ⚠️ **Deletes** the source files it compacts |
-| `make load-tables` | Rebuild the `lake/` tables (task telemetry) in the private bucket and print row counts |
+| `make load-tables` | Rebuild the `lake/` tables (task and session telemetry) in the private bucket and print row counts |
 | `make test-offline` | Run the offline tests (loader + compaction), no credentials |
 | `make test` | Run the R2 integration test |
 | `make modal-test` | Run the nightly job (tables, then compaction) once on Modal against the real bucket |
@@ -167,6 +167,7 @@ gantry-lakehouse/
 
 - **Task telemetry:** the Gantry control plane writes one JSON record per task to the `telemetry/` landing zone in the private bucket, at `telemetry/year=YYYY/month=MM/<taskId>.json`. The record shape is a contract owned by the factory repo (`docs/telemetry.md` there). This repo never rewrites or deletes it.
 - **Task telemetry table:** `pipelines/load_tables.py` (`build_task_telemetry`) rebuilds `lake/task_telemetry.parquet` in full from the landing zone (ADR 0001): one row per task with the latest `completed_at` winning, `patch` replaced by `patch_bytes`. It takes plain path or URL strings, so it runs against a local directory as well as R2. `make load-tables` runs it against the private bucket, and the nightly Modal job runs it before compaction.
+- **Session telemetry tables:** the same module rebuilds `lake/session_telemetry/{sessions,responses,model_calls,tool_calls}.parquet` from the newest version of each session in `session-telemetry/` (ADR 0002, `docs/session-telemetry.md`). Token totals come from Model call rows only.
 - **Target repo:** issues here labelled `ready-for-agent` are picked up by the factory. `.gantry.yml` runs the offline tests, which need no credentials, so factory runs here open regular PRs.
 
 ## Roadmap

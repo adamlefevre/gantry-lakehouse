@@ -90,11 +90,15 @@ def test_table_builds_writes_under_lake_on_a_local_root(tmp_path):
     rows, errors = rebuild_tables(table_builds(c, str(tmp_path)))
 
     assert errors == {}
-    assert rows == {"task_telemetry": 0}
+    assert rows == {"task_telemetry": 0, "sessions": 0, "responses": 0, "model_calls": 0,
+                    "tool_calls": 0}
     out = tmp_path / TASK_TELEMETRY_TABLE
     assert out.exists()
     assert len(c.execute(f"DESCRIBE SELECT * FROM read_parquet('{out}')").fetchall()) == 8
+    assert sorted(p.name for p in (tmp_path / "lake" / "session_telemetry").iterdir()) == [
+        "model_calls.parquet", "responses.parquet", "sessions.parquet", "tool_calls.parquet"]
     assert not (tmp_path / "telemetry").exists()
+    assert not (tmp_path / "session-telemetry").exists()
 
 
 def test_job_builds_table_then_compacts_without_touching_landing_zone(s3, con, job):

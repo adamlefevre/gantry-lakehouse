@@ -8,7 +8,7 @@ An open-source, serverless lakehouse reference implementation:
 4. **CI/CD:** GitHub Actions running PyTest integration tests against ephemeral test namespaces (`data/test_runs/run_<uuid>`).
 5. **Factory analytics store:** the [Gantry](https://github.com/adamlefevre/gantry) software factory writes task telemetry into this bucket under `telemetry/`, the task telemetry **landing zone**. The record shape and path layout are a contract owned by the factory repo (`docs/telemetry.md` there). This repo is also the factory's first target repo (see `.gantry.yml`).
    **Session telemetry** from the owner's own Claude Code sessions lands under `session-telemetry/`, uploaded from the laptop by `make sync-sessions`. It is metadata only (tokens, tool order, exit codes, files-touched counts, owner labels); prompts, code and tool output never leave the laptop. This repo owns that contract: `docs/session-telemetry.md` (ADR 0001, ADR 0002).
-6. **Lake tables (ADR 0001):** a loader rebuilds each table in full from its landing zone as a single Parquet file under `lake/`, replaced whole on each build. `lake/task_telemetry.parquet` is built from `telemetry/` by `pipelines/load_tables.py`, by hand with `make load-tables` and nightly by the Modal job. Landing zones are read-only to this repo; `lake/` is owned by the loader. Vocabulary is in `GLOSSARY.md`: say "task telemetry" or "session telemetry", never "telemetry" unqualified.
+6. **Lake tables (ADR 0001):** a loader rebuilds each table in full from its landing zone as a single Parquet file under `lake/`, replaced whole on each build. `pipelines/load_tables.py` builds `lake/task_telemetry.parquet` from `telemetry/`, and four session telemetry tables (`lake/session_telemetry/{sessions,responses,model_calls,tool_calls}.parquet`) from the newest version of each session in `session-telemetry/`, by hand with `make load-tables` and nightly by the Modal job. Landing zones are read-only to this repo; `lake/` is owned by the loader. Vocabulary is in `GLOSSARY.md`: say "task telemetry" or "session telemetry", never "telemetry" unqualified.
 7. **Public demo bucket:** `gantry-demo` holds only the NYC Taxi sample, with open CORS so a browser DuckDB-Wasm UI can read it. The main `gantry` bucket stays private. Each bucket has its own bucket-scoped API token.
 
 ## Repository Layout
@@ -17,7 +17,7 @@ gantry-lakehouse/
 ├── pipelines/
 │   ├── ingest.py                  # Ingests public NYC Taxi parquet to Cloudflare R2
 │   ├── compact.py                 # Bin-packs small files into ~128MB Parquet
-│   ├── load_tables.py             # Rebuilds lake/ tables from landing zones (task telemetry)
+│   ├── load_tables.py             # Rebuilds lake/ tables from landing zones (task + session telemetry)
 │   ├── session_extract.py         # Local Claude Code session files -> session telemetry landing objects (pure, offline)
 │   └── sync_sessions.py           # make sync-sessions: extract, then upload to session-telemetry/
 ├── jobs/

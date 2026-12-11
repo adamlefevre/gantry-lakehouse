@@ -8,7 +8,7 @@ DEMO_BUCKET_NAME ?= gantry-demo
 # Session telemetry sync (docs/session-telemetry.md). SYNC_ARGS can pass --source or --labels.
 SESSION_DRY_RUN_DIR ?= .session-telemetry-dry-run
 
-.PHONY: help init-bucket cors ingest compact load-tables test test-offline modal-test modal-deploy clean demo-init demo-ingest sync-sessions sync-sessions-dry
+.PHONY: help init-bucket cors ingest compact load-tables usage test test-offline modal-test modal-deploy clean demo-init demo-ingest sync-sessions sync-sessions-dry
 
 help:
 	@echo "gantry-lakehouse commands:"
@@ -17,6 +17,7 @@ help:
 	@echo "  make ingest       - Stream NYC Taxi parquet sample into R2 via DuckDB"
 	@echo "  make compact      - Run partition bin-packing & compaction locally"
 	@echo "  make load-tables  - Rebuild lake/ tables (task telemetry) from landing zones in the private bucket"
+	@echo "  make usage        - Print daily token and cost usage (views over lake/ session telemetry tables)"
 	@echo "  make test-offline - Run offline tests: loader on local dirs, compaction on a local S3 stand-in (no credentials)"
 	@echo "  make test         - Run ephemeral integration tests against real R2"
 	@echo "  make modal-test   - Run the nightly job once on Modal: rebuild lake/ tables, then compact (real bucket; deletes source files)"
@@ -55,6 +56,9 @@ load-tables:
 	@if [ "$(R2_BUCKET_NAME)" = "$(DEMO_BUCKET_NAME)" ]; then echo "Refusing to build lake/ tables in the public demo bucket $(DEMO_BUCKET_NAME)" >&2; exit 1; fi
 	@echo "==> Rebuilding lake/ tables from landing zones in r2://$(R2_BUCKET_NAME)..."
 	python -m pipelines.load_tables
+
+usage:
+	python -m pipelines.usage_views
 
 test-offline:
 	@echo "==> Running offline tests (local dirs + local S3 stand-in, no credentials)..."

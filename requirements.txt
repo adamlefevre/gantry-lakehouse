@@ -1,4 +1,6 @@
-duckdb>=1.0.0
+# Pinned: the Gantry sandbox image preinstalls httpfs for this version (DUCKDB_VERSION in
+# services/execution-sandbox/service.py, gantry repo). Change both together.
+duckdb==2.0.1
 boto3>=1.34.0
 botocore>=1.34.0
 python-dotenv>=1.0.0

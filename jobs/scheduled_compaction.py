@@ -51,8 +51,7 @@ def run_daily_compaction():
     for partition_dir, files in partitioned_files.items():
         batches = pack_batches(files, TARGET_BATCH_BYTES)
         for batch in batches:
-            compact_partition_batch(con, partition_dir, batch)
-            files_compacted += len(batch)
+            files_compacted += compact_partition_batch(con, partition_dir, batch)
         processed += 1
 
     return {

@@ -193,3 +193,22 @@ def test_main_refuses_the_demo_bucket(bucket, demo_env, monkeypatch, capsys):
 
     assert load_tables.main() == 1
     assert "public demo bucket" in capsys.readouterr().err
+
+
+def test_lone_small_file_is_not_counted_as_compacted(s3, con, job, monkeypatch):
+    part = f"data/test_runs/run_{uuid.uuid4().hex[:8]}/year=2024/month=03"
+    write_micro_files(con, part, 1)
+    before = objects(s3, part)
+    original_discovery = compact.discover_small_files
+
+    # Only this test's partition is visible, so other tests' leftovers can't be counted.
+    def scoped_discovery(s3_client):
+        return original_discovery(s3_client, prefix=f"{part}/")
+
+    monkeypatch.setattr(compact, "discover_small_files", scoped_discovery)
+
+    result = job.local()
+
+    assert result["processed_partitions"] == 1
+    assert result["files_compacted"] == 0
+    assert objects(s3, part) == before

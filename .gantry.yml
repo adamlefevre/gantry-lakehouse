@@ -1,4 +1,14 @@
 # Config for the Gantry factory (https://github.com/adamlefevre/gantry), which works on this repo's issues.
-setup: pip install -r requirements.txt
+setup:
+  # The tests load DuckDB's httpfs extension, but the factory's sandbox can't reach DuckDB's extension
+  # server: setup reaches only GitHub and the package registries, and tests run with no network. This
+  # PyPI package carries DuckDB's own signed httpfs file and holds duckdb to the matching version.
+  # DuckDB checks the signature on LOAD. DuckDB 2.0.0 also needs pytz to return timestamps; 2.0.1
+  # doesn't. To upgrade, change the version once PyPI has the new one.
+  - pip install -r requirements.txt duckdb-extension-httpfs==2.0.0 pytz
+  # Copy it to where `INSTALL httpfs` looks, so that INSTALL downloads nothing.
+  - >-
+    python -c "import duckdb, duckdb_extension_httpfs as e;
+    duckdb.execute(f\"INSTALL '{e.__path__[0]}/extensions/v{duckdb.__version__}/httpfs.duckdb_extension'\")"
 # Only the offline tests (loader on local dirs, compaction on a local S3 stand-in). No credentials.
 test: pytest tests/offline

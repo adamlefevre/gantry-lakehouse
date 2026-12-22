@@ -18,6 +18,8 @@ gantry-lakehouse/
 │   ├── ingest.py                  # Ingests public NYC Taxi parquet to Cloudflare R2
 │   ├── compact.py                 # Bin-packs small files into ~128MB Parquet
 │   ├── load_tables.py             # Rebuilds lake/ tables from landing zones (task + session telemetry)
+│   ├── usage_views.py/.sql        # create_views(con, root): token and cost views (model_call_usage, session_usage, daily_usage)
+│   ├── model_prices.csv           # Checked-in model price table the cost views read
 │   ├── session_extract.py         # Local Claude Code session files -> session telemetry landing objects (pure, offline)
 │   └── sync_sessions.py           # make sync-sessions: extract, then upload to session-telemetry/
 ├── jobs/

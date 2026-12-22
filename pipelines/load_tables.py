@@ -156,7 +156,7 @@ _TOKEN_COLUMNS: Dict[str, str] = {
 # of the same name; `kind` is implied by the table. `total_tokens` is input + output +
 # cache-read + cache-creation tokens summed over `model_call` lines only: the token fields on
 # `response` lines leave out advisor calls and are never totalled. No cost column: cost is
-# derived at query time.
+# derived at query time by the views in `pipelines/usage_views.sql`.
 SESSION_COLUMNS: Dict[str, str] = {
     "session_id": "VARCHAR",
     "contract_version": "BIGINT",

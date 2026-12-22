@@ -87,9 +87,10 @@ def pack_batches(file_list: List[dict], max_batch_size: int) -> List[List[dict]]
         batches.append(current_batch)
     return batches
 
-def compact_partition_batch(con: duckdb.DuckDBPyConnection, partition_dir: str, batch: List[dict]):
+def compact_partition_batch(con: duckdb.DuckDBPyConnection, partition_dir: str, batch: List[dict]) -> int:
+    """Merge the batch into one compacted file; return how many files were merged (0 if skipped)."""
     if len(batch) < 2:
-        return
+        return 0
     input_urls = [f["r2_url"] for f in batch]
     formatted_urls = ", ".join(f"'{u}'" for u in input_urls)
     compacted_id = uuid.uuid4().hex[:8]
@@ -118,6 +119,7 @@ def compact_partition_batch(con: duckdb.DuckDBPyConnection, partition_dir: str, 
         Bucket=BUCKET_NAME,
         Delete={"Objects": delete_objects, "Quiet": True}
     )
+    return len(batch)
 
 def main():
     s3_client = get_s3_client()

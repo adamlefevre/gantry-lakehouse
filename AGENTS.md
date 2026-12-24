@@ -30,7 +30,7 @@ gantry-lakehouse/
 ├── docs/
 │   ├── adr/                       # Architecture decisions (0001: lake tables from landing zones; 0002: session telemetry widened)
 │   ├── design-notes/              # Historical design context
-│   └── agents/                    # Issue tracker, triage labels, domain-doc conventions
+│   └── agents/                    # Issue tracker, triage labels, domain-doc conventions, query guide
 ├── .gantry.yml                    # Setup config for Gantry factory runs on this repo
 ├── GLOSSARY.md                    # Domain vocabulary (landing zone, task telemetry, ...)
 ├── Makefile                       # Central orchestrator
@@ -60,3 +60,7 @@ Default five-role vocabulary (`needs-triage`, `needs-info`, `ready-for-agent`, `
 ### Domain docs
 
 Single-context layout: one `GLOSSARY.md` and `docs/adr/` at the repo root (created lazily). See `docs/agents/domain.md`.
+
+### Querying usage
+
+For a question about factory or session usage, read `docs/agents/querying.md` first: where to look (the usage views, then the `lake/` tables, never the landing zones or `data/`), reads only, and the known traps.

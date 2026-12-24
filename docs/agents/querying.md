@@ -44,7 +44,7 @@ con.sql(f"""
 """).show()
 
 con.sql(f"""
-    SELECT task_id, model, total_tokens, steps_count, verification, completed_at
+    SELECT task_id, model, started_at, error_kind, red_green_result, cost_usd, completed_at
     FROM read_parquet('{root}/lake/task_telemetry.parquet')
     ORDER BY completed_at DESC
 """).show()
@@ -61,8 +61,26 @@ This is a rule you must keep yourself: nothing enforces it. The `R2_*` key that 
 ## Known traps
 
 - **Token fields on `responses` leave out advisor calls.** Totals come from `model_calls`, which is what the views use. Never sum the token columns of `responses`. Source: [session telemetry contract, `response`](../session-telemetry.md#response-one-per-message-id), [ADR 0002, decision 2](../adr/0002-session-telemetry-widened-for-harness-evals.md#decision).
-- **Success rate can't be computed from the lake.** Since 2026-12-23 the factory also writes task telemetry for Runs that fail after their agent config is resolved, but the loader doesn't load `error` or `redGreen`, so a failed Run looks like a finished one in `task_telemetry`. Runs that fail earlier leave no record at all. `verification` doesn't show success either. Source: [ADR 0001, Consequences](../adr/0001-plain-parquet-tables-rebuilt-from-landing-zones.md#consequences), [#27](https://github.com/adamlefevre/gantry-lakehouse/issues/27).
-- **Factory cost can't be answered from the lake.** The task telemetry records have it, but the loader doesn't load it, so `task_telemetry` has no cost column. Source: [#27](https://github.com/adamlefevre/gantry-lakehouse/issues/27).
+- **Outcome of a Run.** Check in this order: *failed* if `error_kind` is not null or `red_green_result` is `failed`; *passed* if `red_green_result` is `passed`; otherwise *unverified*. Report unverified Runs separately, never as successes. This is a rule for queries, not a stored column; `verification` doesn't show success. Source: [ADR 0001, Consequences](../adr/0001-plain-parquet-tables-rebuilt-from-landing-zones.md#consequences).
+- **Only count success for Runs with `started_at` from 2026-12-23 17:34 UTC.** The first GitHub deploy that records failures started then. Most earlier failures left no record, so including older Runs would inflate the rate. Example, counting the three outcomes:
+
+  ```python
+  con.sql(f"""
+      SELECT
+          CASE
+              WHEN error_kind IS NOT NULL OR red_green_result = 'failed' THEN 'failed'
+              WHEN red_green_result = 'passed' THEN 'passed'
+              ELSE 'unverified'
+          END AS outcome,
+          count(*) AS runs
+      FROM read_parquet('{root}/lake/task_telemetry.parquet')
+      WHERE started_at >= TIMESTAMPTZ '2026-12-23 17:34:00+00'
+      GROUP BY outcome
+      ORDER BY outcome
+  """).show()
+  ```
+- **Limits of the success rate.** A Run that fails before its agent config is resolved leaves no record. A Run interrupted partway through (its Durable Object stopped) leaves no record either ([gantry#47](https://github.com/adamlefevre/gantry/issues/47)). A Run whose check passed but whose PR couldn't be opened still says `passed`, so the rate measures checked changes, not PRs opened. Only the latest Run per Task is kept, so a failure followed by a successful re-run disappears. Source: [ADR 0001, Consequences](../adr/0001-plain-parquet-tables-rebuilt-from-landing-zones.md#consequences).
+- **Factory cost is `cost_usd` in `task_telemetry`.** It is at list prices, with no discounts or credits. A null is not zero: the record predates cost, or a model, tier or speed wasn't in the factory's price table. Source: [ADR 0001, decision 4](../adr/0001-plain-parquet-tables-rebuilt-from-landing-zones.md#decision).
 - **Session cost is API-equivalent, not what was billed.** It is priced from `pipelines/model_prices.csv` at standard, global-routing prices. Source: [ADR 0001, decision 6](../adr/0001-plain-parquet-tables-rebuilt-from-landing-zones.md#decision).
 - **A null `cost_usd` is not zero.** It means at least one Model call has no price (`priced = false`) or, for a Session, that no Model calls were logged. `priced_cost_usd` sums only the priced calls; `unpriced_call_count` says how many were left out. Source: [ADR 0001, decision 6](../adr/0001-plain-parquet-tables-rebuilt-from-landing-zones.md#decision), `pipelines/usage_views.sql` header.
 - **Only the latest Run per Task is kept.** `task_telemetry` has one row per `task_id`; earlier Runs are not in the lake. Source: [ADR 0001, decision 4](../adr/0001-plain-parquet-tables-rebuilt-from-landing-zones.md#decision).

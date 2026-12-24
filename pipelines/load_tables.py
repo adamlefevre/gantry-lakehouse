@@ -24,7 +24,12 @@ import duckdb
 
 # Task telemetry landing object (factory telemetry contract v1) -> table column.
 # Columns are declared, not inferred: types stay stable, unknown fields are ignored and
-# missing fields load as null. `patch` is read only to compute `patch_bytes`.
+# missing fields load as null. `patch` is read only to compute `patch_bytes`. Nested objects
+# are declared as STRUCTs holding only the members that are loaded: a missing or null object
+# loads as null and unknown members are ignored. The free text in `error.message`,
+# `redGreen.reason`, `redGreen.redTestCommand` and `redGreen.redTestFiles` is never declared,
+# so it stays in the landing zone: it can hold target-repo output or agent-written text, and
+# agents read this table.
 TASK_TELEMETRY_LANDING_FIELDS: Dict[str, str] = {
     "taskId": "VARCHAR",
     "model": "VARCHAR",
@@ -34,6 +39,24 @@ TASK_TELEMETRY_LANDING_FIELDS: Dict[str, str] = {
     "verification": "VARCHAR",
     "testCommand": "VARCHAR",
     "completedAt": "VARCHAR",
+    "error": "STRUCT(kind VARCHAR)",
+    "redGreen": (
+        "STRUCT(result VARCHAR, redExitCode BIGINT, greenExitCode BIGINT, "
+        "suiteExitCode BIGINT, fixRetries BIGINT, redTestModified BOOLEAN)"
+    ),
+    "costUsd": "DOUBLE",
+    "priceTableVersion": "VARCHAR",
+    "inputTokens": "BIGINT",
+    "outputTokens": "BIGINT",
+    "cacheWriteTokens": "BIGINT",
+    "cacheReadTokens": "BIGINT",
+    "effort": "VARCHAR",
+    "agentConfigVersion": "VARCHAR",
+    "agentConfigHash": "VARCHAR",
+    "commitSha": "VARCHAR",
+    "startedAt": "VARCHAR",
+    "durationMs": "BIGINT",
+    "instructionFiles": 'STRUCT("AGENTS.md" VARCHAR, "CLAUDE.md" VARCHAR)',
 }
 
 TASK_TELEMETRY_COLUMNS: Dict[str, str] = {
@@ -45,6 +68,27 @@ TASK_TELEMETRY_COLUMNS: Dict[str, str] = {
     "verification": "VARCHAR",
     "test_command": "VARCHAR",
     "completed_at": "TIMESTAMPTZ",
+    "error_kind": "VARCHAR",
+    "red_green_result": "VARCHAR",
+    "red_exit_code": "BIGINT",
+    "green_exit_code": "BIGINT",
+    "suite_exit_code": "BIGINT",
+    "fix_retries": "BIGINT",
+    "red_test_modified": "BOOLEAN",
+    "cost_usd": "DOUBLE",
+    "price_table_version": "VARCHAR",
+    "input_tokens": "BIGINT",
+    "output_tokens": "BIGINT",
+    "cache_write_tokens": "BIGINT",
+    "cache_read_tokens": "BIGINT",
+    "effort": "VARCHAR",
+    "agent_config_version": "VARCHAR",
+    "agent_config_hash": "VARCHAR",
+    "commit_sha": "VARCHAR",
+    "started_at": "TIMESTAMPTZ",
+    "duration_ms": "BIGINT",
+    "agents_md_sha256": "VARCHAR",
+    "claude_md_sha256": "VARCHAR",
 }
 
 
@@ -95,8 +139,10 @@ def build_task_telemetry(
 
     `landing_zone` holds `year=YYYY/month=MM/<taskId>.json` objects. The table has one row
     per Task: when several objects share a task ID, the latest `completed_at` wins. `patch` is
-    not loaded; `patch_bytes` is its UTF-8 byte length. An empty or missing landing zone
-    writes a zero-row table with the full column set. `output` is replaced whole.
+    not loaded; `patch_bytes` is its UTF-8 byte length. The nested `error`, `redGreen` and
+    `instructionFiles` objects are flattened into declared columns, without their free text.
+    An empty or missing landing zone writes a zero-row table with the full column set.
+    `output` is replaced whole.
     """
     _check_output_outside_landing(landing_zone, output)
     pattern = landing_zone.rstrip("/") + "/**/*.json"
@@ -118,7 +164,28 @@ def build_task_telemetry(
             CAST(testCommand AS VARCHAR)           AS test_command,
             -- TIMESTAMPTZ applies the ISO-8601 offset ('Z' in contract v1); a plain
             -- TIMESTAMP cast would silently drop it.
-            CAST(completedAt AS TIMESTAMPTZ)       AS completed_at
+            CAST(completedAt AS TIMESTAMPTZ)       AS completed_at,
+            CAST(error.kind AS VARCHAR)            AS error_kind,
+            CAST(redGreen.result AS VARCHAR)       AS red_green_result,
+            CAST(redGreen.redExitCode AS BIGINT)   AS red_exit_code,
+            CAST(redGreen.greenExitCode AS BIGINT) AS green_exit_code,
+            CAST(redGreen.suiteExitCode AS BIGINT) AS suite_exit_code,
+            CAST(redGreen.fixRetries AS BIGINT)    AS fix_retries,
+            CAST(redGreen.redTestModified AS BOOLEAN) AS red_test_modified,
+            CAST(costUsd AS DOUBLE)                AS cost_usd,
+            CAST(priceTableVersion AS VARCHAR)     AS price_table_version,
+            CAST(inputTokens AS BIGINT)            AS input_tokens,
+            CAST(outputTokens AS BIGINT)           AS output_tokens,
+            CAST(cacheWriteTokens AS BIGINT)       AS cache_write_tokens,
+            CAST(cacheReadTokens AS BIGINT)        AS cache_read_tokens,
+            CAST(effort AS VARCHAR)                AS effort,
+            CAST(agentConfigVersion AS VARCHAR)    AS agent_config_version,
+            CAST(agentConfigHash AS VARCHAR)       AS agent_config_hash,
+            CAST(commitSha AS VARCHAR)             AS commit_sha,
+            CAST(startedAt AS TIMESTAMPTZ)         AS started_at,
+            CAST(durationMs AS BIGINT)             AS duration_ms,
+            CAST(instructionFiles."AGENTS.md" AS VARCHAR) AS agents_md_sha256,
+            CAST(instructionFiles."CLAUDE.md" AS VARCHAR) AS claude_md_sha256
         FROM read_json(
             {_sql_str(pattern)},
             columns = {{{landing_columns}}},

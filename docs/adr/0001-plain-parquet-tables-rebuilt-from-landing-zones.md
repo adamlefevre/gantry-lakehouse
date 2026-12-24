@@ -49,7 +49,7 @@ This ADR stays Proposed until a paired gantry PR annotates decision 5 and rollou
 
 ## Consequences
 
-- The lake undercounts failures. The factory writes task telemetry only when the agent loop returns, and `status` is in R2 object metadata, not in the JSON body, so success rate can't be computed yet. Fix it in the factory with an additive v1 change (`status` in the body, a record on failure), not by reading object metadata here.
+- Success rate can't be computed from the lake yet. Since 2026-12-23 the factory also writes task telemetry for Runs that fail after their agent config is resolved, but the loader doesn't load `error` or `redGreen`, so in `task_telemetry` a failed Run looks like a finished one. Runs that fail earlier leave no record, and `verification` doesn't show success. Loading the missing fields is #27; don't read R2 object metadata here.
 - No time travel and no schema enforcement. A new field is a loader change, and old landing objects without it load as null.
 - The session telemetry landing zone is the only long-term copy once Claude Code prunes local files. A field that wasn't extracted is gone for old sessions, and sessions are lost if the sync isn't run within the pruning window.
 - Session metadata (models, token counts, project names, branch names) sits in the private bucket, readable by anything holding the main R2 token.

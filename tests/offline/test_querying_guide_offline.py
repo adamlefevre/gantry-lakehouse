@@ -41,7 +41,22 @@ def test_query_guide_names_existing_views_and_tables():
     assert "`tool_calls`" in text
     assert "`task_telemetry`" in text
     assert "create_views(con" in text and "init_duckdb()" in text
-    assert "issues/27" in text
+    for column in ("error_kind", "red_green_result", "cost_usd", "started_at"):
+        assert column in load_tables.TASK_TELEMETRY_COLUMNS
+        assert f"`{column}`" in text
+    assert "unverified" in text
+    assert "2026-12-23 17:34 UTC" in text
+    assert "gantry/issues/47" in text
+    assert "Success rate can't be computed" not in text
+    assert "Factory cost can't be answered" not in text
+
+
+def test_adr_0001_states_what_task_telemetry_leaves_out():
+    text = _read(ADR_0001)
+    assert "Success rate can't be computed" not in text
+    for field in ("error.message", "redGreen.reason", "redGreen.redTestCommand",
+                  "redGreen.redTestFiles", "patch_bytes"):
+        assert f"`{field}`" in text
 
 
 def test_adr_0001_no_longer_says_only_returned_runs_are_recorded():

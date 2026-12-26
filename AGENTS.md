@@ -47,6 +47,10 @@ gantry-lakehouse/
 - Never rewrite or delete under any landing zone (`telemetry/`, `session-telemetry/`). Only `make sync-sessions` writes `session-telemetry/`, from the owner's laptop. Landing zones are owned by their source and are the only input a table can be rebuilt from. The loader writes only to its output location under `lake/`.
 - Run the offline tests (`make test-offline`, i.e. `pytest tests/offline`) before finishing a change. They need no `.env` and no network.
 
+## Roadmap
+
+Read `roadmap.md` before starting work. In the pull request that finishes a task, move it to Done with the date and PR link. Don't set epics, sprint dates or priorities yourself; write a `**Question:**` for the owner.
+
 ## Agent skills
 
 ### Issue tracker

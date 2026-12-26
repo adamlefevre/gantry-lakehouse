@@ -172,8 +172,7 @@ gantry-lakehouse/
 
 ## Roadmap
 
-- A browser query UI with DuckDB-Wasm, reading `gantry-demo` directly. This needs public access (r2.dev or a custom domain) turned on for that bucket.
-- Possibly a catalog layer such as DuckLake.
+See [roadmap.md](roadmap.md).
 
 ## License
 
